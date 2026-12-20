@@ -206,12 +206,25 @@ CF_Bms_FstCha) or > 12 kW. Tested in `test_canrx.sh` (load, regen, heater, the r
 |---|---|---|---|---|
 | `SOC` | display SoC; 0 is rejected on both IDs (they read 0 for ~0.4 s at bus events) | 0x2FC / 0x0BC2FA02 B7, or can1 0x0C832001 B7 (~5 Hz all drive, `_SRC` `3DH:321`) | ×0.5 % | High (Oldcustard cdae7fe) |
 | `BT_MIN` | battery min cell temperature, signed; a transient 0 is ignored | 0x2FC B2 | °C | High on Ioniq 5 (beckershoff cad1471, Fidel10) |
-| `BT_MAX` | battery max cell temperature, signed; **EV6 only** (no max found on the Ioniq 5) | 0x2FC B3 | °C | Med (ultragain, EV6) |
+| `BT_MAX` | battery max cell temperature, signed; EV6; also verified on NE Gen5W can1 (MY22 RWD, 72.6 kWh) | 0x2FC B3 | °C | Med (ultragain, EV6) |
 | `CDOOR` | charge door: 1 open, 2 closed (null on 2D cars); M-CAN, may be absent on the I-CAN bus | 0x3AA B4>>1 & 3 | code | High (beckershoff cad1471, Fidel10) |
 | `BT_HEATER` | battery heater power, as `HEATW` | 0x25D B2 ×100 | W | Med (ultragain) |
 | `EHEAT` | battery heater energy sum | 0x25D B3 ×100 | Wh | Med (ultragain) |
 | `PCST` | 0 idle, 1 conditioning **armed** (0x25D d5>>6 == 2), 2 **heating** (0x25D d2 > 0 or 0x2AD d1 b4-5 == 1) | 0x25D, 0x2AD | code | Med (ultragain; the previous build read d5>>6 == 2 as heating) |
 | `COOL_ACT` / `BT_INLET` / `BT_OUTLET` | **EV6 only**: coolant pump (raw), heater inlet °C, return °C | can1 0x364 B3 / B4 / B5 | raw / °C | Med (ultragain) |
+
+### NE Gen5W Ioniq 5 — paired CAN + Car Scanner stand capture (MY22 72.6 kWh RWD, EU, 260128)
+
+| Key | Source | Scale | Evidence |
+|---|---|---|---|
+| `BT_MAX` | can1 0x2FC B3 | signed °C; nonzero, >= B2 | 99.9% exact / 875 paired samples (7–20 °C); can0 B3 was always 0 |
+| `BMSSOC` | can1 0x237 B2 | ×0.5 % | 100% exact / 875 samples |
+| `BATT_V` | can1 0x237 B5:B6 | unsigned LE ×0.1 V | MAE 0.026 V / 875 samples |
+| `COOL_ACT` | can1 0x364 B3 | raw battery-management value | MAE 0.71 raw units (797 samples); values 0–185. Existing pump interpretation, physical RPM not confirmed |
+| `BT_HEATER_TEMP` | can1 0x364 B4 | signed °C | 99.6% exact / 905 samples (6–27 °C during common interval); distinct from heater power |
+| `BT_WCS_INLET` | can1 0x364 B5 | signed °C | 99.6% exact / 797 samples (7–28 °C); distinct from BMS generic Battery Inlet Temperature |
+
+Byte indices are zero-based. Paired sample timestamps use an empirically fitted 101.8 s offset from first OBD sample to CAN time. Existing SOC/minimum temperature also match. 0x2FC B0 (×0.1 A) matches discharge current (MAE 0.025 A), but B1 was 0 throughout, so signedness/full-width and negative charging current are not established. Do not populate `BATT_A`/`BATT_KW` from this until verified in a driving/charging capture. Existing 0x25D B2×100 W matches 4.6–4.7 kW heater power; B3 increments by 100 Wh approximately each 77 s. The recording ends before the observed OBD shutdown; it cannot confirm the heater-off transition. Unconfirmed: actual DC limit, remaining energy, capacity, cell voltage mapping, negative current, signed temperatures below zero. No charging-curve change.
 
 The EV6 is car type `CV1` (`CV`) in the MICOM identity. Every 3D-High decode also needs the 3D-High family (frames or
 optCanDB); frames that arrive before the family is known are held and decoded once it is.

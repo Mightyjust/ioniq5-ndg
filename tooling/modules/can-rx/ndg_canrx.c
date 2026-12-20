@@ -92,6 +92,7 @@
  * USM settings echoes (U_*, can0, 2D only; candb_ours.tsv "USM echo" rows): the car's echo of each settings-menu
  * toggle, raw codes. 3D-High extras: CDOOR (charge door 0x3AA, beckershoff), BT_MIN from 0x2FC B2, and on the EV6 BT_MAX
  * from 0x2FC B3 plus coolant pump / inlet / return from 0x364 (ultragain's issue).
+ * NE Gen5W 3DH: 0x2FC B3 max, 0x237 B2 BMS SoC and B5:B6 voltage, 0x364 B3-B5 management/thermal (paired OBD log).
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -147,7 +148,9 @@ enum { KW, LDCW, ACW, PTCW, CLIMW, DATCW, BATW, HEATW, SOC, DTE, DTEC, SPD, SPDU
        U_AUTOLOCK, U_AUTOUNLOCK, U_HLDELAY, U_TURN1T, U_RWIPER, U_WCHG, U_ROA, U_RWINDOW, U_HBA, U_AMB_BRT, U_AMB_DIM,
        U_AMB_DM, U_PDW, U_RVM, U_CLU_WELSND, U_CLU_WIPER, U_CLU_ICY, U_CLU_DM, U_CLU_THEME, U_WASHREC, U_DEHUM, U_DEFOG,
        /* f: 3D-High charge-door state (beckershoff cad1471; Fidel10 car-validated on a 2021 Ioniq 5 Gen5W 260128) */
-       CDOOR, NFLD };
+       CDOOR,
+       /* NE Ioniq 5: BMS heater temperature and coolant temperature at WCS input (not generic pack inlet/outlet). */
+       BT_HEATER_TEMP, BT_WCS_INLET, NFLD };
 #define FIRST_NULLKEY BATT_KW
 static const char *fname[NFLD] = { "KW","LDCW","ACW","PTCW","CLIMW","DATCW","BATW","HEATW","SOC","DTE","DTEC",
   "SPD","SPDU","ODO","WFL","WFR","WRL","WRR","AMB","GEAR","SCUPOS","CHG","CHGQ","RTIME","RTIMEQ","TSOC","TSOCQ",
@@ -156,7 +159,7 @@ static const char *fname[NFLD] = { "KW","LDCW","ACW","PTCW","CLIMW","DATCW","BAT
   "KW1","DRV_ONLY","OTHER_KW","DLOSS_KW","AC_RPM","AC_ON","PTC_ON","COOL_ACT","COOL_T1","COOL_T2","REGEN_LVL","DRIVE_MODE","MOTOR_NM",
   "U_AUTOLOCK","U_AUTOUNLOCK","U_HLDELAY","U_TURN1T","U_RWIPER","U_WCHG","U_ROA","U_RWINDOW","U_HBA","U_AMB_BRT","U_AMB_DIM",
   "U_AMB_DM","U_PDW","U_RVM","U_CLU_WELSND","U_CLU_WIPER","U_CLU_ICY","U_CLU_DM","U_CLU_THEME","U_WASHREC","U_DEHUM","U_DEFOG",
-  "CDOOR" };
+  "CDOOR","BT_HEATER_TEMP","BT_WCS_INLET" };
 static double fv[NFLD]; static long ft[NFLD]; static const char *fsrc[NFLD]; static int fset[NFLD];
 static void put(int f, double v, const char *src){ fv[f]=v; ft[f]=now_ms(); fsrc[f]=src; fset[f]=1; }
 static int ok(int f){ return fset[f]; }
@@ -223,6 +226,7 @@ static const char *car_model(const char *code){
   return NULL; }
 /* the Kia EV6 (car-type code CV, or CV1 as an EV6 reported it in ultragain's issue): gates its 3D-High extras */
 static int car_ev6(void){ return !strcmp(car_code,"CV") || !strcmp(car_code,"CV1"); }
+static int car_ioniq5(void){ return !strcmp(car_code,"NE"); }
 static const char *famlong(int f){ return f==0?"2D":f==1?"3DLow":f==2?"3DHigh":"?"; }
 /* CAR decision: frames first (what is really on the bus), optCanDB to confirm; if both are known and DISAGREE the car is
  * "unknown" (nothing actionable is shown). Name from the MICOM car-type code, "car <code>" if the code is unmapped,
@@ -573,18 +577,38 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
   case 0x2FC: case 0xBC2FA02: NEED(fam == 2);
     /* xEV_SocDis. 0 is rejected (Oldcustard cdae7fe: both SoC IDs read 0 for ~0.4 s at bus events) */
     if (B(7) && B(7) <= 200) put(SOC, B(7)*0.5, "3DH:2FC");
-    /* beckershoff cad1471 (Fidel10, car-validated on an Ioniq 5): byte2 = min cell temp, signed degC; a transient 0 is
-       ignored. ultragain (EV6): byte3 = max; Fidel10 found no max on the Ioniq 5, so BT_MAX is taken on the EV6 only. */
+    /* beckershoff cad1471: byte2 = min cell temp, signed degC. On NE the can0 mirror has B3=0 throughout;
+       a paired OBD capture (72.6 kWh RWD, MY22) confirms B3 on can1 as maximum temperature. Keep the existing
+       EV6 path unchanged and require the actual I-CAN frame for the newly verified NE decode. */
     if (len >= 3 && B(2)) put(BT_MIN, (int8_t)B(2), "3DH:2FC");
     if (len >= 4 && B(3) && car_ev6()) put(BT_MAX, (int8_t)B(3), "3DH:2FC");
+    if (len == 8 && ifi == 1 && !eff && car_ioniq5() && B(2) && B(3) && (int8_t)B(3) >= (int8_t)B(2))
+      put(BT_MAX, (int8_t)B(3), "can1:2FC");
+    return;
+  /* NE 72.6 kWh, I-CAN BMS1: B2/2 agrees with OBD BMS SoC, B5:B6 LE/10 with HV voltage.
+     0x2FC B0 matches discharge current in the stand log; do not decode current or pack power until
+     the full width/sign and negative/charging values have been confirmed. */
+  case 0x237: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;
+    if (B(2) && B(2) <= 200) put(BMSSOC, B(2)*0.5, "can1:237");
+    v = B(5) | (B(6)<<8);
+    if (v >= 1000 && v <= 10000) put(BATT_V, v*0.1, "can1:237");
     return;
   /* Oldcustard cdae7fe: SoC, 0.5 %/bit. The 29-bit form is on can1 at ~5 Hz for the whole drive, while 0x2FC (above) is
      change-driven and often absent for a whole drive (Maps then got the 50 % fallback); on the owner's car it changes to
      the same value within 100 ms of every 0x0BC2FA02 change. 0 is rejected. */
   case 0xC832001: NEED(fam == 2); if (B(7) && B(7) <= 200) put(SOC, B(7)*0.5, "3DH:321"); return;
   /* ultragain's issue (Kia EV6, can1): 0x364 B3 battery coolant pump (raw), B4 heater inlet degC, B5 return degC. EV6 only. */
-  case 0x364: NEED(fam == 2); if (len < 6 || !car_ev6()) return;
-    put(COOL_ACT, B(3), "3DH:364"); put(BT_INLET, (int8_t)B(4), "3DH:364"); put(BT_OUTLET, (int8_t)B(5), "3DH:364"); return;
+  case 0x364: NEED(fam == 2); if (len < 6) return;
+    if (car_ev6()){
+      put(COOL_ACT, B(3), "3DH:364"); put(BT_INLET, (int8_t)B(4), "3DH:364"); put(BT_OUTLET, (int8_t)B(5), "3DH:364");
+    } else if (car_ioniq5() && ifi == 1 && !eff && len == 8){
+      /* NE: B3 matches OBD Battery management (raw, not RPM). B4 matches Heater 1 Temperature; B5 matches WCS inlet.
+         Do not alias those temperatures to the generic BT_INLET/OUTLET: OBD Battery Inlet Temperature stayed at 5 C. */
+      put(COOL_ACT, B(3), "can1:364");
+      put(BT_HEATER_TEMP, (int8_t)B(4), "can1:364");
+      put(BT_WCS_INLET, (int8_t)B(5), "can1:364");
+    }
+    return;
   case 0x2B7: case 0xAC2B502: NEED(fam == 2); put(DTE, (B(1)&7)*256 + B(0), "3DH:2B7"); return;      /* VCU_DteBaseVal */
   case 0x316: case 0xC431501: NEED(fam == 2); put(DTEC, (B(4)&0x3f)*16 + (B(3)>>4), "3DH:316"); return; /* CLU_EVDTEDisp */
   case 0x227: case 0x8822502: NEED(fam == 2);                                 /* 2D: 0x227 = HU precond TX */
