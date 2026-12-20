@@ -99,6 +99,48 @@
      "note": "published specs; no charging curve yet"
     }
    ]
+  },
+  {
+   "car": "ioniq5",
+   "name": "Hyundai IONIQ 5",
+   "cartype": [
+    "NE"
+   ],
+   "pvv": [],
+   "variants": [
+    {
+     "id": "ioniq5-lr-726-rwd",
+     "name": "Hyundai IONIQ 5 Long Range 72.6 kWh (2021-2022, RWD baseline)",
+     "source": "estimate",
+     "verified": 0,
+     "default": 0,
+     "band_wh": [68000,72999],
+     "capacity_wh": 70000,
+     "mass_kg": 1985,
+     "motor_w": 160000,
+     "road_a_n": 195.0,
+     "road_b": 0.0,
+     "road_c": 0.46,
+     "dc_peak_w": 221000,
+     "obc_w": 10500,
+     "curve_ref_wh": 70000,
+     "curve_kw": [50,195,198,200,203,205,206,207,208,209,210,211,211,212,212,213,213,214,214,215,215,216,216,217,217,218,218,219,219,220,220,220,221,221,221,221,221,221,221,221,221,221,221,221,221,221,200,180,180,180,180,180,181,181,182,182,182,182,183,183,183,183,184,184,185,185,183,181,179,177,175,172,169,166,163,160,158,156,154,152,150,138,127,115,107,98,90,80,70,65,60,55,50,46,42,38,33,27,22,16,12],
+     "thermal": {
+      "min_coupling_per_min": 0.0414,
+      "max_coupling_per_min": 0.0616,
+      "ambient_loss_per_min": 0.003,
+      "heater_max_c_per_kw_min": 0.314,
+      "dc_min_c_per_100kw2_min": 0.287,
+      "dc_max_c_per_100kw2_min": 0.682,
+      "heater_stop_min_c": 20,
+      "nominal_heater_kw": 4.7,
+      "cold_pack_kw": [[-20,15],[-10,25],[0,35],[5,50],[10,70],[15,95],[18,115],[20,155],[22,185],[25,221]],
+      "hot_pack_kw": [[35,221],[39,221],[42,150],[49,150],[55,130]],
+      "note": "Experimental user-log fit: 2-node heating, ambient loss assumed; DC heat from four faster sessions. Temperature power limits are scenarios, not identified BMS thresholds. See THERMAL_IONIQ5.md."
+     },
+     "note": "EVKX IONIQ 5 Project 45 AWD 72.6 kWh estimated charger-output curve, sampled and linearly interpolated per displayed SoC: https://evkx.net/models/hyundai/ioniq_5/ioniq_5_project_45_awd/chargingcurve/ ; 70.0 kWh usable, 1985 kg and 160 kW from https://ev-database.org/de/pkw/1478/Hyundai-IONIQ-5-726-kWh ; OBC from Hyundai Austria 2021 specification https://www.hyundai.at/media/45223/hyundai-ioniq-5-pl_721_web2_td.pdf ; road load estimated (Crr 0.010, Cd 0.288, assumed frontal area 2.6 m2), regen inherited; no drivetrain selection yet, RWD baseline, not vehicle-tested. No default variant: select 70.0 kWh manually when BMS capacity is unavailable."
+    }
+   ]
   }
  ],
  "fallback": {

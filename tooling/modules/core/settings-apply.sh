@@ -28,6 +28,11 @@ PCS_SH="$NDG_MODS/aa-cluster-tbt/_pcstop.sh"; [ -f "$PCS_SH" ] && . "$PCS_SH" &&
 # <<< mod:aa-cluster-tbt
 OLD_DPI=$(get AA_DPI); OLD_NS=$(get AA_NOTICE_SKIP); OLD_AO=$(get AA_AUTO_OPEN); OLD_NF=$(get AA_NAV_FOCUS)
 OLD_EV=$(get AA_EV_MODEL); OLD_EVCAP=$(get AA_EV_CAP_WH)
+# >>> mod:ev-model
+# Registered numeric UI settings are the source of truth for thermal forecasts.
+ev_thermal_choices(){ grep -E '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=[0-9]+$' "$RAMC" 2>/dev/null | sort; }
+OLD_EVTHERM=$(ev_thermal_choices)
+# <<< mod:ev-model
 OLD_TBT=$(get AA_CLUSTER_TBT); OLD_PC=$(get AA_PRECOND); OLD_RICH=$(get AA_NAV_RICH)
 [ -n "$PCS_REAL" ] && OLD_PC=$PCS_REAL
 # every KEY=digits already in the settings is kept (future keys too); keys with a choice file take the newest pick.
@@ -78,14 +83,32 @@ if [ "$EV" != "$OLD_EV" ]; then
   elif [ "$EV" = 1 ] && ! aa_ev_ok; then echo "EV model: REFUSED - not an Inster / car type unknown (see /tmp/.ndg_car.conf); setting saved, nothing armed" >>"$L"
   elif [ "$EV" = 1 ]; then ( EV_AA_WAIT=60 sh "$NDG_MODS/ev-model/arm.sh" ) >/dev/null 2>&1 </dev/null & echo "EV model: arming now" >>"$L"
   else NDG_REVERT=1 sh "$NDG_MODS/ev-model/arm.sh" >>"$L" 2>&1; echo "EV model: disarmed" >>"$L"; fi; fi
-# battery size for Maps (AA_EV_CAP_WH, 0 = auto): rewrite the shim's config line in place (keeps its mode/label) and
-# "reload" it; the next model (every 5 s) carries the new size. Not loaded yet: arm.sh reads the setting when it loads.
+# >>> mod:ev-model
+# Battery size and thermal forecast settings share one live reload. Neither a
+# thermal change nor a capacity change requires restarting AppProjection.
 EVCAP=$(get AA_EV_CAP_WH); EVC=/tmp/ev_aa_model.conf
-if [ "$EVCAP" != "$OLD_EVCAP" ] && [ -f "$EVC" ]; then
-  { grep -v '^EV_AA_CAPACITY_WH=' "$EVC"; [ "${EVCAP:-0}" -gt 1000 ] 2>/dev/null && echo "EV_AA_CAPACITY_WH=$EVCAP"; } > "$EVC.new" 2>/dev/null
-  cat "$EVC.new" > "$EVC"; rm -f "$EVC.new"
-  [ -p /tmp/ev_aa_model.cmd ] && T 3 sh -c "echo reload > /tmp/ev_aa_model.cmd"
-  echo "EV model: battery size AA_EV_CAP_WH=${EVCAP:-0} Wh (0 = auto) -> shim config reloaded" >>"$L"; fi
+EVTHERM=$(ev_thermal_choices)
+if { [ "$EVCAP" != "$OLD_EVCAP" ] || [ "$EVTHERM" != "$OLD_EVTHERM" ]; } && [ -f "$EVC" ]; then
+  {
+    # Preserve independent hand-set EV_AA_* options and all unrelated config.
+    if [ "$EVCAP" != "$OLD_EVCAP" ]; then
+      grep -vE '^(EV_AA_CAPACITY_WH|AA_EV_CAP_WH|AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?)=' "$EVC"
+      [ "${EVCAP:-0}" -gt 1000 ] 2>/dev/null && echo "EV_AA_CAPACITY_WH=$EVCAP"
+    else
+      grep -vE '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=' "$EVC"
+    fi
+    [ -n "$EVTHERM" ] && printf '%s\n' "$EVTHERM"
+    :
+  } > "$EVC.new" 2>/dev/null && {
+    # Preserve permissions/SMACK of the existing config; notify only after write.
+    if cat "$EVC.new" > "$EVC"; then
+      [ -p /tmp/ev_aa_model.cmd ] && T 3 sh -c "echo reload > /tmp/ev_aa_model.cmd"
+      echo "EV model: capacity / thermal choices saved; shim reload requested (next model update)" >>"$L"
+    fi
+    rm -f "$EVC.new"
+  }
+fi
+# <<< mod:ev-model
 # AA turn-by-turn -> cluster: the follower (CANService nav-follow) re-reads /tmp/.ndg_settings.conf every 0.5 s, so OFF
 # clears the cluster at once; 86 additionally loads/disarms the receiver and starts/stops the follower process.
 # Maps -> preconditioning (AA_PRECOND 0/1/2) shares the receiver + follower: "wanted" = either feature on.

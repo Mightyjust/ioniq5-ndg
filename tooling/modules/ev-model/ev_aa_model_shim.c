@@ -183,11 +183,25 @@ static int    g_capacity_wh = 0;      /* EV_AA_CAPACITY_WH; 0 = the car's BMS va
 static int    g_soc_override = -1;
 static double g_road_a = 0.0; static int g_road_a_set = 0;     /* EV_AA_ROAD_A wins over the variant's road_a */
 static float  g_air_density = 1.225f, g_outside_temp = 15.0f;
+/* 0 disabled, 1 log-only estimate (default for a matching thermal profile),
+ * 2 experimental temperature-dependent DC tables. Horizon and drive load are
+ * user scenarios; Android Auto does not supply a route ETA here. */
+static int g_thermal_mode = 1, g_thermal_heater = -1, g_ambient_set = 0, g_thermal_config_ok = 1;
+static double g_thermal_minutes = 0, g_thermal_drive_kw = 0;
+/* -1: no persisted UI key (legacy EV_AA_OUTSIDE_TEMP applies);
+ * 0: explicitly use fresh CAN; 1..76: manual thermal-only ambient in C + 31. */
+static int g_thermal_ui_ambient = -1;
 static int    g_autoarm = 1, g_fuel_fix = 1;
 static int    g_conn[8], g_nconn = 2;
 static char   g_dbus_addr[256], g_dbus_send[128] = "dbus-send";
 static char   g_car[32];              /* EV_AA_CAR: a cars.json variant id or car ("inster", "ev6"), or "fallback" */
 
+static int config_num(const char *v, double lo, double hi, double *out)
+{
+    char *e; double x = strtod(v, &e);
+    if (e == v || *e || !(x >= lo && x <= hi)) return 0;
+    *out = x; return 1;
+}
 static void set_kv(const char *k, const char *v)
 {
     /* AA_EV_CAP_WH (the hub setting's name) is accepted as an alias: Oldcustard's settings use it under that name */
@@ -196,7 +210,38 @@ static void set_kv(const char *k, const char *v)
     else if (!strcmp(k, "EV_AA_SOC"))          { int x = atoi(v); g_soc_override = (*v && x >= 0 && x <= 100) ? x : -1; }
     else if (!strcmp(k, "EV_AA_ROAD_A"))       { double x = strtod(v, NULL); if (*v && x == x && x >= 0 && x < 2000) { g_road_a = x; g_road_a_set = 1; } }
     else if (!strcmp(k, "EV_AA_CAR"))          snprintf(g_car, sizeof g_car, "%s", v);
-    else if (!strcmp(k, "EV_AA_OUTSIDE_TEMP")) g_outside_temp = (float)atof(v);
+    else if (!strcmp(k, "EV_AA_OUTSIDE_TEMP")) { double x; if (config_num(v, -30, 45, &x)) { g_outside_temp = (float)x; g_ambient_set = 1; } }
+    else if (!strcmp(k, "EV_AA_THERMAL")) { g_thermal_mode = !strcmp(v, "2") ? 2 : (!strcmp(v, "1") ? 1 : 0); }
+    else if (!strcmp(k, "EV_AA_THERMAL_MINUTES")) { if (!config_num(v, 0, 120, &g_thermal_minutes)) g_thermal_config_ok = 0; }
+    else if (!strcmp(k, "EV_AA_THERMAL_DRIVE_KW")) { if (!config_num(v, 0, 60, &g_thermal_drive_kw)) g_thermal_config_ok = 0; }
+    else if (!strcmp(k, "EV_AA_THERMAL_HEATER")) {
+        if (!strcmp(v,"on")) g_thermal_heater = 1;
+        else if (!strcmp(v,"off")) g_thermal_heater = 0;
+        else if (!strcmp(v,"auto")) g_thermal_heater = -1;
+        else g_thermal_config_ok = 0;
+    }
+    /* The hub protocol uses digits only. These lines are written last by
+     * arm.sh/settings-apply, so the actual selected UI values take precedence. */
+    else if (!strcmp(k, "AA_EV_THERMAL")) {
+        double x; if (config_num(v,0,2,&x) && x==(int)x) g_thermal_mode=(int)x;
+        else g_thermal_config_ok=0;
+    }
+    else if (!strcmp(k, "AA_EV_THERMAL_MIN")) {
+        double x; if (config_num(v,0,120,&x) && x==(int)x && (int)x%5==0) g_thermal_minutes=x;
+        else g_thermal_config_ok=0;
+    }
+    else if (!strcmp(k, "AA_EV_THERMAL_DRIVE")) {
+        double x; if (config_num(v,0,60,&x) && x==(int)x && (int)x%5==0) g_thermal_drive_kw=x;
+        else g_thermal_config_ok=0;
+    }
+    else if (!strcmp(k, "AA_EV_THERMAL_HEATER")) {
+        double x; if (config_num(v,0,2,&x) && x==(int)x) g_thermal_heater=(int)x-1;
+        else g_thermal_config_ok=0;
+    }
+    else if (!strcmp(k, "AA_EV_THERMAL_AMB")) {
+        double x; if (config_num(v,0,76,&x) && x==(int)x) g_thermal_ui_ambient=(int)x;
+        else g_thermal_config_ok=0;
+    }
     else if (!strcmp(k, "EV_AA_AUTOARM"))      g_autoarm = atoi(v);
     else if (!strcmp(k, "EV_AA_FUEL_FIX"))     g_fuel_fix = atoi(v);
     else if (!strcmp(k, "EV_AA_DBUS_ADDR"))    snprintf(g_dbus_addr, sizeof g_dbus_addr, "%s", v);
@@ -214,8 +259,11 @@ static void set_kv(const char *k, const char *v)
 static void load_config(void)
 {
     static const char *keys[] = { "EV_AA_CAPACITY_WH","EV_AA_CURVE","EV_AA_SOC","EV_AA_ROAD_A","EV_AA_OUTSIDE_TEMP",
-        "EV_AA_AUTOARM","EV_AA_FUEL_FIX","EV_AA_DBUS_ADDR","EV_AA_DBUS_SEND","EV_AA_CONNECTORS","EV_AA_CAR" };
+        "EV_AA_AUTOARM","EV_AA_FUEL_FIX","EV_AA_DBUS_ADDR","EV_AA_DBUS_SEND","EV_AA_CONNECTORS","EV_AA_CAR",
+        "EV_AA_THERMAL","EV_AA_THERMAL_MINUTES","EV_AA_THERMAL_DRIVE_KW","EV_AA_THERMAL_HEATER" };
     g_conn[0] = 2; g_conn[1] = 5; g_nconn = 2;     /* MENNEKES (Type 2) + COMBO_2 (CCS2) */
+    g_thermal_mode = 1; g_thermal_heater = -1; g_thermal_minutes = g_thermal_drive_kw = 0;
+    g_ambient_set = 0; g_outside_temp = 15.0f; g_thermal_config_ok = 1; g_thermal_ui_ambient = -1;
     g_capacity_wh = 0; g_cap_set = 0;              /* reload: a removed EV_AA_CAPACITY_WH line means auto again */
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) { const char *e = getenv(keys[i]); if (e) set_kv(keys[i], e); }
     if (!g_dbus_addr[0]) { const char *e = getenv("DBUS_SESSION_BUS_ADDRESS"); if (e) snprintf(g_dbus_addr, sizeof g_dbus_addr, "%s", e); }
@@ -289,11 +337,20 @@ static float charge_w(const struct car_variant *cv, int input_w, float soc, int 
     float p = (input_w < cv->obc_w ? input_w : cv->obc_w) * cv->ac_eff;
     if (p > car * cv->dc_eff) p = car * cv->dc_eff;
     return p; }
+#include "thermal_model.h"
 static const int CHG_INPUT_W[] = { 350000, 150000, 100000, 50000, 25000, 11000, 7400, 3700, 2300 };
 static void emit_iwu(buf_t *p, int field, int mean){ emit_quantity_i(p, field, mean); }
-static void build_frame(unsigned char **out, size_t *outlen, const struct car_variant *phys, const struct car_variant *cv,
-                        int current_wh, int capacity_wh, float outside_temp, double road_a)
+static int build_frame(unsigned char **out, size_t *outlen, const struct car_variant *phys, const struct car_variant *cv,
+                        int current_wh, int capacity_wh, float outside_temp, double road_a,
+                        const struct thermal_arrival *arrival)
 {
+    /* Preflight every DC table as a unit: an out-of-domain simulation
+     * falls back to ALL baseline tables (never a mixture). AC stays unchanged. */
+    double scenario[5][TH_BINS + 1];
+    int adjusted = arrival && cv && cv->thermal.enabled;
+    for (int i = 0; adjusted && i < 5; i++)
+        adjusted = thermal_table(cv, arrival, CHG_INPUT_W[i], capacity_wh, scenario[i]);
+    if (adjusted) outside_temp = (float)arrival->ambient_c;
     if (current_wh < 1) current_wh = 1;              /* Maps drops the model if 1.3 is 0 */
     buf_t vi; buf_init(&vi);
     emit_iwu(&vi, 2, phys->mass_kg);
@@ -327,7 +384,8 @@ static void build_frame(unsigned char **out, size_t *outlen, const struct car_va
             buf_t row; buf_init(&row); buf_vfield(&row, 1, (uint64_t)in_w);
             for (int k = 0; k < nh; k++) {
                 float h = H[k], secs = 0.0f, wh_per_pct = capacity_wh / 100.0f;   /* capacity = energy per 100 displayed % */
-                for (float soc = 100.0f - h; soc < 100.0f; soc += 0.1f) { float p = charge_w(cv, in_w, soc + 0.05f, capacity_wh); if (p < 100.0f) p = 100.0f; secs += wh_per_pct * 0.1f / p * 3600.0f; }
+                if (adjusted && c < 5) secs = (float)thermal_remaining(scenario[c], 100.0 - h);
+                else for (float soc = 100.0f - h; soc < 100.0f; soc += 0.1f) { float p = charge_w(cv, in_w, soc + 0.05f, capacity_wh); if (p < 100.0f) p = 100.0f; secs += wh_per_pct * 0.1f / p * 3600.0f; }
                 buf_t pt; buf_init(&pt);
                 buf_vfield(&pt, 1, (uint64_t)(long)(h * wh_per_pct + 0.5f)); buf_vfield(&pt, 2, (uint64_t)(long)(secs + 0.5f));
                 buf_msg(&row, 2, &pt); buf_free(&pt);
@@ -343,6 +401,7 @@ static void build_frame(unsigned char **out, size_t *outlen, const struct car_va
     buf_msg(&frame, SENSOR_VEHICLE_ENERGY_MODEL, &vem);
     buf_free(&vem);
     *out = frame.b; *outlen = frame.len;
+    return adjusted;
 }
 
 /* ============================================== SoC: CAN first, session D-Bus as the fallback (passive) */
@@ -363,6 +422,92 @@ static int json_num(const char *buf, const char *key, double *out)   /* "KEY":<f
     q += strlen(k); char *e; double v = strtod(q, &e);
     if (e == q || !(v == v) || v > DBL_MAX || v < -DBL_MAX) return 0;
     *out = v; return 1;
+}
+/* Thermal inputs must have both validity and per-field age; an old
+ * value is NOT rescued by a fresh JSON file. Zero-valued unknown is rejected. */
+static int fresh_num(const char *buf, const char *key, double max_age, double *out)
+{
+    char k[48]; double ok, age;
+    snprintf(k, sizeof k, "%s_OK", key);
+    if (!json_num(buf, k, &ok) || ok != 1) return 0;
+    snprintf(k, sizeof k, "%s_AGE", key);
+    if (!json_num(buf, k, &age) || !(age >= 0 && age <= max_age)) return 0;
+    return json_num(buf, key, out);
+}
+static int thermal_ambient(const char *buf, double *amb, const char **src)
+{
+    if (g_thermal_ui_ambient > 0) { *amb = g_thermal_ui_ambient - 31; *src = "manual"; return 1; }
+    if (g_thermal_ui_ambient < 0 && g_ambient_set) { *amb = g_outside_temp; *src = "configured"; return 1; }
+    if (buf && fresh_num(buf, "AMB", 120000, amb) && *amb >= -30 && *amb <= 45) {
+        *src = "CAN"; return 1;
+    }
+    return 0;
+}
+static int thermal_live_temp(const char *buf, struct thermal_state *live)
+{
+    return buf && fresh_num(buf, "BT_MIN", 30000, &live->tmin) &&
+           fresh_num(buf, "BT_MAX", 30000, &live->tmax) && thermal_valid(*live);
+}
+static int thermal_live_heater(const char *buf, double *w)
+{
+    return buf && fresh_num(buf, "BT_HEATER", 30000, w) && *w >= 0 && *w <= 6000;
+}
+static const char *thermal_arrival_from_json(const char *buf, const struct car_variant *cv, int capacity_wh,
+                                        int soc, struct thermal_state *live, struct thermal_arrival *a,
+                                        double *heater_kw, const char **ambient_src)
+{
+    double amb, w;
+    if (!g_thermal_mode || !cv || !cv->thermal.enabled) return "disabled/no thermal profile";
+    if (capacity_wh < cv->band_lo || capacity_wh > cv->band_hi) return "capacity outside profile band";
+    if (!g_thermal_config_ok) return "invalid thermal configuration";
+    if (!buf) return "CAN file unavailable/stale";
+    if (!thermal_live_temp(buf, live)) return "missing/stale/inconsistent battery temperatures";
+    if (!thermal_ambient(buf, &amb, ambient_src))
+        return "ambient unavailable: choose manual outside temperature";
+    *heater_kw = 0;
+    if (g_thermal_minutes > 0) {
+        if (g_thermal_heater == 1) *heater_kw = cv->thermal.nominal_heater_kw;
+        else if (g_thermal_heater < 0) {
+            if (!thermal_live_heater(buf, &w))
+                return "heater power missing/stale: select on/off scenario";
+            *heater_kw = w / 1000;
+        }
+    }
+    if (!thermal_forecast(&cv->thermal, *live, amb, soc, capacity_wh, g_thermal_minutes,
+                          *heater_kw, g_thermal_drive_kw, a))
+        return "forecast outside domain or insufficient energy";
+    return NULL;
+}
+/* Small, read-only view for the hub. Only static strings and validated
+ * numbers are emitted. Missing/stale fields are null, never fabricated zero.
+ * The arm script precreates the RAM file with the same access as the log.
+ * The UI rejects incomplete JSON and expires snapshots after 20 seconds. */
+static void thermal_status_json(FILE *f, time_t now, const char *buf, const char *error,
+                               const struct thermal_arrival *arr, int adjusted, double eta)
+{
+    struct thermal_state live = {0,0}; double amb=0, w=0;
+    const char *src="none";
+    fprintf(f,"{\"time\":%ld,\"mode\":%d,\"minutes\":%.1f,\"drive_kw\":%.1f,\"heater_mode\":%d,\"ambient_setting\":%d,\"adjusted\":%d,",
+            (long)now,g_thermal_mode,g_thermal_minutes,g_thermal_drive_kw,g_thermal_heater+1,g_thermal_ui_ambient,adjusted);
+    fprintf(f,"\"error\":\"%s\",",error ? error : "");
+    if (thermal_live_temp(buf,&live)) fprintf(f,"\"tmin\":%.1f,\"tmax\":%.1f,",live.tmin,live.tmax);
+    else fputs("\"tmin\":null,\"tmax\":null,",f);
+    if (thermal_ambient(buf,&amb,&src)) fprintf(f,"\"ambient\":%.1f,\"ambient_source\":\"%s\",",amb,src);
+    else fputs("\"ambient\":null,\"ambient_source\":\"none\",",f);
+    if (thermal_live_heater(buf,&w)) fprintf(f,"\"heater_kw\":%.2f,",w/1000);
+    else fputs("\"heater_kw\":null,",f);
+    if (!error && arr) {
+        fprintf(f,"\"arrival_min\":%.1f,\"arrival_max\":%.1f,\"arrival_soc\":%.1f,\"heater_kwh\":%.2f,",
+               arr->temp.tmin,arr->temp.tmax,arr->soc,arr->heater_kwh);
+        if (eta>=0) fprintf(f,"\"dc350_to80_min\":%.1f}",eta);
+        else fputs("\"dc350_to80_min\":null}",f);
+    } else fputs("\"arrival_min\":null,\"arrival_max\":null,\"arrival_soc\":null,\"heater_kwh\":null,\"dc350_to80_min\":null}",f);
+}
+static void thermal_publish(const char *buf, const char *error, const struct thermal_arrival *arr,
+                            int adjusted, double eta)
+{
+    FILE *f=fopen("/tmp/ev_aa_thermal.json","w");
+    if (f) { thermal_status_json(f,time(NULL),buf,error,arr,adjusted,eta); fclose(f); }
 }
 static int read_soc_can(void)
 {
@@ -841,13 +986,38 @@ static void send_tick(void)
     int cur = (int)((long)soc * cap / 100);
     if (cur < 1) cur = 1;
     unsigned char *frame; size_t flen;
-    build_frame(&frame, &flen, phys, cv, cur, cap, g_outside_temp, g_road_a_set ? g_road_a : phys->road_a);
+    struct thermal_state live = {0,0}; struct thermal_arrival arrival = {{0,0},0,0,0}; double heater_kw = 0, eta = -1;
+    const char *ambient_src = "none", *thermal_error = "disabled/no thermal profile";
+    /* Publish a status for the NE profile even if the curve/size is not available. */
+    int thermal_profile = phys->thermal.enabled || (cv && cv->thermal.enabled);
+    static char thermal_buf[16384];
+    const char *thermal_can = thermal_profile ? read_can_json(thermal_buf) : NULL;
+    if (cv && cv->thermal.enabled && g_thermal_mode) {
+        if (now - g_soc_t > 30) thermal_error = "SoC stale for forecast";
+        else thermal_error = thermal_arrival_from_json(thermal_can,cv,cap,soc,&live,&arrival,&heater_kw,&ambient_src);
+    }
+    int adjusted = build_frame(&frame, &flen, phys, cv, cur, cap,
+        g_outside_temp, g_road_a_set ? g_road_a : phys->road_a,
+        !thermal_error && g_thermal_mode == 2 ? &arrival : NULL);
+    if (!thermal_error && arrival.soc < 80) {
+        double table[TH_BINS + 1];
+        if (thermal_table(cv,&arrival,350000,cap,table))
+            eta=(thermal_remaining(table,arrival.soc)-thermal_remaining(table,80))/60;
+    }
+    if (thermal_profile && g_thermal_mode && g_sent % 12 == 0) {
+        if (thermal_error) lg("THERMAL unavailable (%s); baseline DC tables", thermal_error);
+        else lg("THERMAL estimate: live %.1f/%.1f C, ambient %.1f C (%s), horizon %.1f min, drive %.1f kW, heater %.1f kW initial; arrival %.1f/%.1f C, SOC %.1f%%, heater %.2f kWh, DC350 to 80%% %.1f min (-1 unavailable), maps=%s",
+               live.tmin, live.tmax, arrival.ambient_c, ambient_src, g_thermal_minutes,
+               g_thermal_drive_kw, heater_kw, arrival.temp.tmin, arrival.temp.tmax, arrival.soc,
+               arrival.heater_kwh, eta, adjusted ? "experimental" : (g_thermal_mode == 2 ? "baseline (domain)" : "baseline (log-only)"));
+    }
     /* re-check right before the call: the session may have ended while we read SoC */
     pthread_mutex_lock(&g_mx);
     int still = (g_ss == ss) && g_armed && *(volatile unsigned char *)((char *)ss + SS_OPEN_OFF);
     pthread_mutex_unlock(&g_mx);
     if (still) {
         p_qout(router, ch, frame, flen);            /* copies; we free (sendSensorBatch idiom) */
+        if (thermal_profile) thermal_publish(thermal_can,thermal_error,&arrival,adjusted,eta);
         g_sent++;
         if (g_sent == 1 || soc != g_last_soc || g_sent % 12 == 0)
             lg("ENERGY MODEL SENT #%lu: %d Wh of %d Wh (soc=%d%% from %s) car=%s curve=%s ch=%u len=%zu phone_requested_23=%d",
@@ -907,7 +1077,9 @@ static void *worker(void *arg)
 }
 
 /* ============================================================= constructor */
+#ifndef EV_AA_UNIT_TEST
 __attribute__((constructor))
+#endif
 static void ev_init(void)
 {
     /* preload case: keep the shim out of the dbus-send/sh children we popen() */
@@ -942,7 +1114,7 @@ EXPORT int ev_aa_model_state(void) { return (g_valid ? 1 : 0) | (g_armed ? 2 : 0
 int main(int argc, char **argv)
 {
     unsigned char *f; size_t n;   /* selftest [0] = without the charging curve (another car) */
-    build_frame(&f, &n, &CARS[0], (argc > 1 && argv[1][0] == '0') ? NULL : &CARS[0], 32830, 49000, 15.0f, 196.0);
+    build_frame(&f, &n, &CARS[0], (argc > 1 && argv[1][0] == '0') ? NULL : &CARS[0], 32830, 49000, 15.0f, 196.0, NULL);
     fwrite(f, 1, n, stdout);
     return 0;
 }

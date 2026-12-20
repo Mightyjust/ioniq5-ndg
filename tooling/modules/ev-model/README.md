@@ -19,6 +19,22 @@ Docs: `features/ev-model-publishing/`.
 (`CARTYPE`, else `PVV`, from `/tmp/.ndg_car.conf`) or `EV_AA_CAR`; the battery size (the `AA_EV_CAP_WH` setting, also read
 as `EV_AA_CAPACITY_WH`, else the BMS value via CAN) picks the variant. Variants: Inster 49 kWh (tested) and 42 kWh
 (estimate), EV6 Long Range 74.0 kWh (community) and Standard Range 58 kWh (estimate); the EV6 has no charging curve yet.
+IONIQ 5 (NE) Long Range 72.6 kWh (MY21/MY22) has an unverified RWD baseline (70 kWh usable,
+221 kW peak, 10.5 kW OBC). Its estimated DC curve uses sampled/interpolated data from
+[EVKX's Project 45 72.6 kWh curve](https://evkx.net/models/hyundai/ioniq_5/ioniq_5_project_45_awd/chargingcurve/);
+capacity, mass and motor power use [EV Database](https://ev-database.org/de/pkw/1478/Hyundai-IONIQ-5-726-kWh).
+The 10.5 kW OBC is from [Hyundai Austria](https://www.hyundai.at/media/45223/hyundai-ioniq-5-pl_721_web2_td.pdf).
+Road load is estimated; regen uses the existing defaults. The variant covers 68.0–72.999 kWh
+and is not the default (other NE battery sizes are not covered). If auto capacity is unavailable or incorrect,
+select the 70 kWh usable option in the hub. The model describes charging estimates, not actual BMS control.
+**IONIQ 5 experimental thermal forecast:** the 72.6 kWh RWD profile now also contains a two-node
+thermal model calibrated on historical Car Scanner logs, with live temperatures from the NE CAN-RX patch.
+It predicts min/max pack temperatures, heater energy, arrival SOC and DC charge time for an explicitly
+supplied horizon/load scenario. The Android Auto hub card offers persistent Off / Diagnosis / Active (beta),
+manual horizon, load, heater assumption and outside temperature choices plus fresh read-only forecast values.
+Default diagnosis-only; explicit Active mode is required for adaptive Android Auto DC tables. Heater choices
+are model hypotheses, never heater commands. The 70 kWh size and thermal settings are registered in MODULES.conf.
+See [THERMAL_IONIQ5.md](THERMAL_IONIQ5.md) for calibration, config, tests, and limitations.
 To add a car or a curve, edit `cars.json` with a published source and open a pull request.
 **SoC:** the cluster value from `ndg_canrx` (floored like the cluster, Oldcustard), else D-Bus `get_bat_state`; junk
 doubles from 3D-High cars are rejected (Oldcustard, ultragain). The last valid SoC is used for 2 min, then no model.

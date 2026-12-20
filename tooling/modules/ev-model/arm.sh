@@ -24,6 +24,9 @@
 #   ndg_canrx has it, else the car's cars.json entry, else 49000) EV_AA_CAR (force a cars.json id, or "fallback")
 #   EV_AA_CURVE (auto = the car's cars.json curve if it has one, 1 = also the Inster's on a car without one, 0 never; no curve = Maps
 #   shows charge time unknown)  EV_AA_SOC (0..100 bench override)  EV_AA_OUTSIDE_TEMP  EV_AA_ROAD_A
+#   EV_AA_THERMAL (0 off, 1 log-only default, 2 experimental DC tables for matching thermal profile)
+#   EV_AA_THERMAL_MINUTES (0..120) EV_AA_THERMAL_DRIVE_KW (0..60; average pack discharge excluding heater)
+#   EV_AA_THERMAL_HEATER (auto/on/off; model assumption, NEVER controls the heater)
 #   EV_AA_FUEL_FIX (1: add FuelType ELECTRIC if missing)  EV_AA_CONNECTORS ("2,5"=Type2+CCS2, only if none advertised)
 #   EV_AA_WAIT (s to wait for AppProjection to appear, default 60; boot use: 240)
 #   EV_AA_WATCH (s to keep copying the shim log to the stick in the background, default 900; 0 = off)
@@ -120,21 +123,30 @@ fi
   [ -n "${EV_AA_CAR:-}" ]          && echo "EV_AA_CAR=$EV_AA_CAR"
   [ -n "${EV_AA_SOC:-}" ]          && echo "EV_AA_SOC=$EV_AA_SOC"
   [ -n "${EV_AA_OUTSIDE_TEMP:-}" ] && echo "EV_AA_OUTSIDE_TEMP=$EV_AA_OUTSIDE_TEMP"
+  [ -n "${EV_AA_THERMAL:-}" ]      && echo "EV_AA_THERMAL=$EV_AA_THERMAL"
+  [ -n "${EV_AA_THERMAL_MINUTES:-}" ] && echo "EV_AA_THERMAL_MINUTES=$EV_AA_THERMAL_MINUTES"
+  [ -n "${EV_AA_THERMAL_DRIVE_KW:-}" ] && echo "EV_AA_THERMAL_DRIVE_KW=$EV_AA_THERMAL_DRIVE_KW"
+  [ -n "${EV_AA_THERMAL_HEATER:-}" ] && echo "EV_AA_THERMAL_HEATER=$EV_AA_THERMAL_HEATER"
   [ -n "${EV_AA_ROAD_A:-}" ]       && echo "EV_AA_ROAD_A=$EV_AA_ROAD_A"
   [ -n "${EV_AA_FUEL_FIX:-}" ]     && echo "EV_AA_FUEL_FIX=$EV_AA_FUEL_FIX"
   [ -n "${EV_AA_CONNECTORS:-}" ]   && echo "EV_AA_CONNECTORS=$EV_AA_CONNECTORS"
   [ -n "$DBUS_SESSION_BUS_ADDRESS" ] && echo "EV_AA_DBUS_ADDR=$DBUS_SESSION_BUS_ADDRESS"
   [ -n "$DS" ] && echo "EV_AA_DBUS_SEND=$DS"
+  # Append UI keys last: registered persistent choices override manual thermal
+  # settings, while standalone manual config remains usable without the UI keys.
+  grep -E '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=[0-9]+$' /tmp/.ndg_settings.conf 2>/dev/null || :
+
 } > "$CONF"
-: >>"$SLOG"; [ -p "$FIFO" ] || { rm -f "$FIFO"; mkfifo "$FIFO"; }
-chmod 666 "$CONF" "$SLOG" "$FIFO" 2>/dev/null
-command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$CONF" "$SLOG" "$FIFO" >>"$L" 2>&1
+: >>"$SLOG"; : > /tmp/ev_aa_thermal.json; [ -p "$FIFO" ] || { rm -f "$FIFO"; mkfifo "$FIFO"; }
+chmod 666 "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json 2>/dev/null
+command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json >>"$L" 2>&1
 sed 's/^\(EV_AA_DBUS_ADDR=\).*/\1(verified session bus)/' "$CONF" >>"$L"
 echo "  SoC probe (what the shim will read): $(T 4 dbus-send --session --print-reply --reply-timeout=2000 --dest=com.lge.hkmc.avn.appfunc.appphev /PhevInterface com.lge.hkmc.avn.appfunc.appphev.phevinterface.get_bat_state 2>&1 | tr -s ' \n' ' ' | cut -c1-200)" >>"$L"
 
 : >>"$SLOG"; S0=$(wc -l <"$SLOG")
 if loaded "$P"; then
   sec "S2 shim already loaded in pid $P -> re-arm via control FIFO"
+  fifo_send reload || { mark "STOP: cannot reload rewritten configuration"; finish 5; }
   fifo_send arm || { mark "STOP: shim mapped but $FIFO missing"; finish 5; }
   wait_log "arm: already armed|ARMED:|arm: REFUSED" 5
 else
