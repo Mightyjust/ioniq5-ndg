@@ -187,6 +187,9 @@ KILLP="$KILLP modules/screen/record.sh"
 KILLP="$KILLP CANService"                              # SIGTERM -> a running preconditioning timer sends the factory cancel
 KILLP="$KILLP modules/n-sound/ .ndg_nsound_bin/ndg_nsound"   # the n-sound supervisors + the synth (aplay then ends on EOF)
 KILLP="$KILLP AppTestAgent"                           # N Sound audio overlay: SIGTERM -> it closes the mixing channel
+# >>> mod:precond
+KILLP="$KILLP modules/precond/swrc-listen.sh NotifyKeySWRCEvent"   # steering-wheel star key listener + its dbus-monitor
+# <<< mod:precond
 # kill processes whose command line contains any pattern. pgrep -f when this busybox has it (one process per pattern);
 # else a /proc walk, which forks `tr` per process and took 7-18 s at boot on-car - so callers skip it when nothing of
 # ours can be running (killp_needed).
@@ -485,6 +488,15 @@ if [ "$(setv AA_CLUSTER_TBT)" = 1 ] || [ "$_pc" = 1 ] || [ "$_pc" = 2 ]; then
   ( AA_NAV_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/arm.sh" ) >/dev/null 2>&1 </dev/null &
   echo "AA_CLUSTER_TBT=$(setv AA_CLUSTER_TBT) AA_PRECOND=${_pc:-0}: launched in background (nav receiver -> AppProjection, CANService follower)" >>"$L"
 fi
+# >>> mod:precond
+# Steering-wheel star key (SWRC_PRECOND 1 = log only, 2 = on; 0 = off, the default: nothing runs). Receive-only listener (one
+# dbus-monitor); a short press runs the same start.sh / stop.sh as the hub's Preconditioning page.
+_sw=$(setv SWRC_PRECOND)
+if [ "$_sw" = 1 ] || [ "$_sw" = 2 ]; then
+  ( sh "$CODE/modules/precond/swrc-listen.sh" ) >/dev/null 2>&1 </dev/null &
+  echo "SWRC_PRECOND=$_sw: steering-wheel star key listener launched in background" >>"$L"
+fi
+# <<< mod:precond
 # AA_NAVI_MUTE=1: navi_mute.so -> AppNavi, so the factory nav's own cluster frames (free-drive lane strips, no-route arrows)
 # stop fighting ours while AA or CarPlay guides; it mutes only while CANService keeps /tmp/.ndg_navi_mute fresh, and
 # refuses any AppNavi build / car family it has no landmarks for (Oldcustard e9a83a9; 2D landmarks added here).

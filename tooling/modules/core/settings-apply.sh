@@ -131,5 +131,12 @@ fi
 _cpw=$(cat /tmp/.ndg_carplay.pid 2>/dev/null)
 if [ "$(get CP_CLUSTER_TBT)" = 1 ] && [ -n "$_cpw" ] && [ -d "/proc/$_cpw" ] && [ -f "$NDG_MODS/aa-cluster-tbt/follow.sh" ]; then
   ( sh "$NDG_MODS/aa-cluster-tbt/follow.sh" start ) >/dev/null 2>&1 </dev/null & echo "CarPlay -> cluster: CP_CLUSTER_TBT=1 TRY_UNTESTED=$(get TRY_UNTESTED) (follower ensured)" >>"$L"; fi
+# >>> mod:precond
+# Steering-wheel star key (SWRC_PRECOND 0 off / 1 log only / 2 on): the listener runs while it is 1 or 2. 1 <-> 2 needs no
+# restart (it reads the setting at every short press); a second start finds the first and exits.
+_sw=$(get SWRC_PRECOND); [ -n "$_sw" ] || _sw=0
+if [ "$_sw" != 0 ]; then ( sh "$NDG_MODS/precond/swrc-listen.sh" ) >/dev/null 2>&1 </dev/null & echo "star key: SWRC_PRECOND=$_sw (listener ensured)" >>"$L"
+elif [ -f /tmp/.ndg_swrc.pid ]; then sh "$NDG_MODS/precond/swrc-listen.sh" --stop >/dev/null 2>&1; echo "star key: off (listener stopped)" >>"$L"; fi
+# <<< mod:precond
 # Profile (PROFILE_*): saved only; applied on command (Profile page › Apply now = tap profile.apply), never on a change here.
 sync; exit 0

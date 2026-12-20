@@ -48,6 +48,12 @@ Findings 2026-12-17:
 - Capture that settles it: `dbus-monitor` on the MICOM signals with CAN recording on; star short x5, long x3 (until the
   menu opens), then volume and mode as references, ~5 s apart, times noted.
 
+Measured 2026-12-20 (IONIQ 5 NE, `dbus-monitor` recording, payload `micom_keys_record.sh`): star short press = `02 01 ff` then
+`02 02 ff` 0.18-0.27 s later; star long press = `02 01 ff`, `02 03 ff` after ~0.76 s (one `02 04 ff` seen while held), `02 02 ff` on
+release; MODE = `07 01 ff` / `07 02 ff`. `NotifyKEYPressCounterEvent` did not fire. Used by `tooling/modules/precond/swrc-listen.sh`
+(short press = battery preconditioning). For "apply profile" the same signal can be used with the long press, but that press
+also opens the car's custom-button menu, so a short press (or MODE) is the better trigger.
+
 ## Cluster lane guidance
 
 Fixed 2026-12-17 (CANService rebuilt from recovered source): the odd "30 m" strip and the strips popping up on long

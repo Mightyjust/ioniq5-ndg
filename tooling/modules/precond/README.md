@@ -33,16 +33,50 @@ Maps off, or at unplug, the timer sends the car's cancel as before. Details: `..
 - **Left:** state (Off / Telling the car… / Battery armed / Battery heating / Finished / Couldn't start), a countdown ring, what
   is being sent, Start (Update plan while running), Stop.
 - **Plan:** Arrive in 5/10/15/20/30 min, Distance Auto/5/10/20/30/50 km, Charger AC/DC/Ultra-fast (settings `PRECOND_MIN`,
-  `PRECOND_KM`, `PRECOND_CONN`, saved on the stick).
+  `PRECOND_KM`, `PRECOND_CONN`, saved on the stick), and **Star key** Off / Log only / On (`SWRC_PRECOND`, below) with the
+  listener's last decision beside it.
 - **Battery (live, ndg_canrx):**
   - Battery state from `PCST` (Idle / Armed / Heating, can1 0x4E2)
   - battery min/max °C, coolant in/out
   - heater kW, chiller, coolant pump
   - charge, outside temperature
 
+## Steering-wheel star key (setting `SWRC_PRECOND`)
+A short press of the star key on the wheel starts the plan above, the next short press stops it. Three stages, so it can be
+tried without risk: **0 Off** (default, nothing runs), **1 Log only** (the listener runs and writes what each short press
+*would* do to `swrc-listener.log` in the plug's log folder, starts nothing), **2 On**. 1 and 2 switch without a re-plug.
+
+How: ONE receive-only `dbus-monitor` on the system bus, `type='signal',member='NotifyKeySWRCEvent'` (broadcast signal of the
+MICOM service, path `/Can`, interface `com.lge.car.micom.can`; no policy change, no method call, no CAN of its own). The only
+thing the listener can do is run `start.sh` / `stop.sh`, so every interlock of the page's Start and Stop applies unchanged.
+
+| Payload (`ay`) | Meaning (IONIQ 5 NE, recorded 2026-12-20) |
+|---|---|
+| `02 01 ff` / `02 02 ff` | star down / up (a short press: up 0.18-0.27 s after down) |
+| `02 03 ff` | long press, about 0.76 s after the down (opens the car's custom-button menu; never used here) |
+| `02 04 ff` | seen once while a long press was held (not understood; treated like `02 03`) |
+| `07 01 ff` / `07 02 ff` | MODE down / up (ignored) |
+
+Rules: it acts on the **release** of a clean short press only (down, then up within 0.7 s, no hold event, no other key between).
+Never on a long press, MODE, a repeated down, a release without a press, other payloads. A press whose release is missing is
+forgotten after 5 s. Two actions at least 2 s apart. What a short press does: own timer running → Stop; Google Maps'
+preconditioning (`AA_PRECOND`, marker `/tmp/.ndg_cantx.pc_want`) active → nothing (it is not ended by the star key; use the
+page's Stop); otherwise Start with the page's plan. After the stick is pulled `start.sh` refuses, as for the page.
+
+Limits: a receiver cannot take the key away from the car, so the car's own function for the star key still runs on every press;
+set the car's custom button to nothing (or something harmless). The head unit gives no confirmation of its own: the car reacts
+after 1-9 minutes (arms in ~7 s, heater about a minute later); the page and `/tmp/.ndg_swrc.status` show the last decision.
+Other cars: the payloads are those of one IONIQ 5 NE; the state machine ignores anything else.
+
+Test (no car): `sh modules/precond/test_swrc.sh [recording]` runs the classifier on synthetic sequences, a fake `dbus-monitor`
+through the real read loop, and, if given, a real recording of the key-recorder payload (5 short, 3 long, 3 MODE presses in the
+2026-12-20 recording → exactly 5 actions). `sh swrc-listen.sh --replay <recording>` prints the decisions for any recording.
+
 ## Files
 | File | What |
 |---|---|
+| `precond/swrc-listen.sh` | the star-key listener (`SWRC_PRECOND` 1/2); started at plug and by `core/settings-apply.sh`, stopped with `--stop`, killed on replug (`KILLP`) |
+| `precond/test_swrc.sh` | host test of the listener (not shipped) |
 | `bin/CANService` mode `precond-timer <reqfile>` (source `../can-tx/ndg_cantx.c`) | the sender; TIMER interlock = fresh data + 2D, moving allowed, 0x227/0x558 only |
 | `precond/_precond.sh` | staging (own tmpfs dir `.ndg_canservice_bin`; the file must be named CANService), sha check (`EXP_CANSERVICE`, rewritten by `../can-tx/build_cantx.sh` together with `aa-cluster-tbt/_cantx.sh`), log, pick reader |
 | `precond/start.sh` | start, or re-target if running. Request file `/tmp/.ndg_ptimer.req` = `conn min km token` |

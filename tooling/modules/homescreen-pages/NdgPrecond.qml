@@ -9,6 +9,8 @@
 // Also shows preconditioning that Google Maps started through Android Auto (module aa-cluster-tbt, the marked block below:
 // the relay's last line in /tmp/.ndg_cantx.json + its "stop for this route" marker) and can stop / resume it, and shows a
 // battery the car armed by itself (its own navigation) instead of "Off".
+// Plan card, last row "Star key" = setting SWRC_PRECOND (0 off, 1 log only, 2 on): a short press of the steering-wheel star
+// key starts / stops this preconditioning (listener modules/precond/swrc-listen.sh; its last decision: /tmp/.ndg_swrc.status).
 import QtQuick 2.3
 
 Item {
@@ -18,6 +20,7 @@ Item {
     property string pending: ""
     property var tj: ({})                // sender status
     property string stLine: ""
+    property string swLine: ""           // star-key listener: its last decision ("" = nothing yet)
     property real nowS: 0
     function readTo(path, cb) {
         var x = new XMLHttpRequest()
@@ -46,6 +49,7 @@ Item {
             pg.nowS = Date.now() / 1000
             pg.readTo("/tmp/.ndg_ptimer.json", function(t) { var j = null; try { j = JSON.parse(t) } catch (e) { j = null } pg.tj = j ? j : ({}) })
             pg.readTo("/tmp/.ndg_ptimer_status", function(t) { pg.stLine = t.replace(/\s+$/, "") })
+            pg.readTo("/tmp/.ndg_swrc.status", function(t) { pg.swLine = t.replace(/\s+$/, "") })
         } }
 
     // ---- Google Maps (Android Auto) preconditioning: filled by the aa-cluster-tbt block below; empty without that module ----
@@ -151,29 +155,34 @@ Item {
     property real rx: 560 + 12
     property real rw: pg.width - rx - 4
     NdgCard {
-        x: pg.rx; y: 52; width: pg.rw; height: 250; title: "Plan"; note: "used at the next Start, or tap Update plan"
-        help: "Arrive in = how long the countdown runs (the car typically starts heating about a minute after it arms). Distance = the km reported to the car at the start, scaled down with the time; Auto = the same number as the minutes (e.g. 15 km in 15 min). Charger = the connector class the factory navigation would report; ultra-fast gives the most warming."
+        x: pg.rx; y: 52; width: pg.rw; height: 306; title: "Plan"; note: "used at the next Start, or tap Update plan"
+        help: "Arrive in = how long the countdown runs (the car typically starts heating about a minute after it arms). Distance = the km reported to the car at the start, scaled down with the time; Auto = the same number as the minutes (e.g. 15 km in 15 min). Charger = the connector class the factory navigation would report; ultra-fast gives the most warming. Star key = the star button on the steering wheel: On = a short press starts this plan, the next short press stops it (a long press stays the car's own menu; Google Maps' preconditioning is never touched by it); Log only = nothing is started, the stick's log shows what a press would have done (use it to check first). The car's own function for that key still runs: set the car's custom button to nothing."
         Column { x: 0; y: 0; spacing: 8; width: parent.width
             Repeater {
                 model: [ { k: "PRECOND_MIN", t: "Arrive in", d: 15, o: [ { v: 5, t: "5 min" }, { v: 10, t: "10 min" }, { v: 15, t: "15 min" }, { v: 20, t: "20 min" }, { v: 30, t: "30 min" } ] },
                          { k: "PRECOND_KM", t: "Distance", d: 0, o: [ { v: 0, t: "Auto" }, { v: 5, t: "5 km" }, { v: 10, t: "10 km" }, { v: 20, t: "20 km" }, { v: 30, t: "30 km" }, { v: 50, t: "50 km" } ] },
-                         { k: "PRECOND_CONN", t: "Charger", d: 3, o: [ { v: 1, t: "AC" }, { v: 2, t: "DC" }, { v: 3, t: "Ultra-fast" } ] } ]
+                         { k: "PRECOND_CONN", t: "Charger", d: 3, o: [ { v: 1, t: "AC" }, { v: 2, t: "DC" }, { v: 3, t: "Ultra-fast" } ] },
+                         { k: "SWRC_PRECOND", t: "Star key", d: 0, o: [ { v: 0, t: "Off" }, { v: 1, t: "Log only" }, { v: 2, t: "On" } ] } ]
                 Item { width: parent.width; height: 48
                     property var row: modelData
                     Text { y: 12; color: "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: 20; text: row.t }
-                    Row { x: 140; spacing: 8
+                    Row { id: chipRow; x: 140; spacing: 8
                         Repeater { model: row.o
                             Rectangle { property bool sel: pg.setting(row.k, row.d) === modelData.v
                                 width: Math.min(120, (pg.rw - 36 - 140 - 5 * 8) / 6); height: 44; radius: 12; color: pg.chip(sel); border.color: sel ? "#4CAF62" : "#43464D"
                                 Text { anchors.centerIn: parent; color: "#F4F5F6"; font.family: sel ? "HKMC_FONT_B" : "HKMC_FONT_R"; font.pixelSize: 19; text: modelData.t }
-                                MouseArea { anchors.fill: parent; onClicked: pg.pick(row.k, modelData.v) } } } } } }
+                                MouseArea { anchors.fill: parent; onClicked: pg.pick(row.k, modelData.v) } } } }
+                    Text { visible: row.k === "SWRC_PRECOND"; x: 140 + chipRow.width + 14; y: 14; width: parent.width - x; elide: Text.ElideRight
+                           color: "#8A8F96"; font.family: "HKMC_FONT_R"; font.pixelSize: 16
+                           text: pg.setting("SWRC_PRECOND", 0) === 0 ? "short press of the wheel's star key starts / stops this"
+                               : (pg.swLine !== "" ? pg.swLine.replace(/^\S+ /, "") : "waiting for a short press") } } }
             Text { width: parent.width; elide: Text.ElideRight; color: "#8A8F96"; font.family: "HKMC_FONT_R"; font.pixelSize: 16
                    text: "Sends: " + (pg.pConn === 1 ? "AC" : (pg.pConn === 2 ? "DC" : "ultra-fast")) + " charger " + (pg.pKm > 0 ? pg.pKm : pg.pMin) + " km and " + pg.pMin + " min ahead, both counting down to 0" } }
     }
 
     // ---------------- battery ----------------
     NdgCard {
-        id: bc; x: pg.rx; y: 52 + 250 + 12; width: pg.rw; height: pg.height - 30 - y; title: "Battery"; note: "live from the car"
+        id: bc; x: pg.rx; y: 52 + 306 + 12; width: pg.rw; height: pg.height - 30 - y; title: "Battery"; note: "live from the car"
         accent: pg.pcst === 1 || pg.pcst === 2
         help: "Battery state: Idle, Armed (the car accepted a charger on the route and is getting ready), Heating (the battery heater is on). The coolant pump runs and the coolant warms first; the module temperatures follow over several minutes. The heater draws about 2.5-3 kW."
         property real cw2: (width - 36 - 24) / 2
