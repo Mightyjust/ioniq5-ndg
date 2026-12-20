@@ -92,7 +92,8 @@
  * USM settings echoes (U_*, can0, 2D only; candb_ours.tsv "USM echo" rows): the car's echo of each settings-menu
  * toggle, raw codes. 3D-High extras: CDOOR (charge door 0x3AA, beckershoff), BT_MIN from 0x2FC B2, and on the EV6 BT_MAX
  * from 0x2FC B3 plus coolant pump / inlet / return from 0x364 (ultragain's issue).
- * NE Gen5W 3DH: 0x2FC B3 max, 0x237 B2 BMS SoC and B5:B6 voltage, 0x364 B3-B5 management/thermal (paired OBD log).
+ * NE Gen5W 3DH: 0x2FC B3 max, 0x237 B2 BMS SoC and B5:B6 voltage, 0x364 B3-B5 management/thermal (paired OBD log),
+ * 0x2FB B6/B7 cell V min/max, 0x236 BMS charge/discharge power limits, 0x25C B4:B5 remaining energy.
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -150,7 +151,9 @@ enum { KW, LDCW, ACW, PTCW, CLIMW, DATCW, BATW, HEATW, SOC, DTE, DTEC, SPD, SPDU
        /* f: 3D-High charge-door state (beckershoff cad1471; Fidel10 car-validated on a 2021 Ioniq 5 Gen5W 260128) */
        CDOOR,
        /* NE Ioniq 5: BMS heater temperature and coolant temperature at WCS input (not generic pack inlet/outlet). */
-       BT_HEATER_TEMP, BT_WCS_INLET, NFLD };
+       BT_HEATER_TEMP, BT_WCS_INLET,
+       /* NE Ioniq 5: BMS charge / discharge power limits (kW) and remaining battery energy (Wh), can1 only. */
+       BMS_CHG_KW, BMS_DIS_KW, BMS_REM_WH, NFLD };
 #define FIRST_NULLKEY BATT_KW
 static const char *fname[NFLD] = { "KW","LDCW","ACW","PTCW","CLIMW","DATCW","BATW","HEATW","SOC","DTE","DTEC",
   "SPD","SPDU","ODO","WFL","WFR","WRL","WRR","AMB","GEAR","SCUPOS","CHG","CHGQ","RTIME","RTIMEQ","TSOC","TSOCQ",
@@ -159,7 +162,7 @@ static const char *fname[NFLD] = { "KW","LDCW","ACW","PTCW","CLIMW","DATCW","BAT
   "KW1","DRV_ONLY","OTHER_KW","DLOSS_KW","AC_RPM","AC_ON","PTC_ON","COOL_ACT","COOL_T1","COOL_T2","REGEN_LVL","DRIVE_MODE","MOTOR_NM",
   "U_AUTOLOCK","U_AUTOUNLOCK","U_HLDELAY","U_TURN1T","U_RWIPER","U_WCHG","U_ROA","U_RWINDOW","U_HBA","U_AMB_BRT","U_AMB_DIM",
   "U_AMB_DM","U_PDW","U_RVM","U_CLU_WELSND","U_CLU_WIPER","U_CLU_ICY","U_CLU_DM","U_CLU_THEME","U_WASHREC","U_DEHUM","U_DEFOG",
-  "CDOOR","BT_HEATER_TEMP","BT_WCS_INLET" };
+  "CDOOR","BT_HEATER_TEMP","BT_WCS_INLET","BMS_CHG_KW","BMS_DIS_KW","BMS_REM_WH" };
 static double fv[NFLD]; static long ft[NFLD]; static const char *fsrc[NFLD]; static int fset[NFLD];
 static void put(int f, double v, const char *src){ fv[f]=v; ft[f]=now_ms(); fsrc[f]=src; fset[f]=1; }
 static int ok(int f){ return fset[f]; }
@@ -227,6 +230,8 @@ static const char *car_model(const char *code){
 /* the Kia EV6 (car-type code CV, or CV1 as an EV6 reported it in ultragain's issue): gates its 3D-High extras */
 static int car_ev6(void){ return !strcmp(car_code,"CV") || !strcmp(car_code,"CV1"); }
 static int car_ioniq5(void){ return !strcmp(car_code,"NE"); }
+/* E-GMP twins: the Ioniq 5 (NE) and the EV6 (CV/CV1) send the same I-CAN BMS frames (0x237, 0x2FB, 0x25C). */
+static int car_egmp(void){ return car_ioniq5() || car_ev6(); }
 static const char *famlong(int f){ return f==0?"2D":f==1?"3DLow":f==2?"3DHigh":"?"; }
 /* CAR decision: frames first (what is really on the bus), optCanDB to confirm; if both are known and DISAGREE the car is
  * "unknown" (nothing actionable is shown). Name from the MICOM car-type code, "car <code>" if the code is unmapped,
@@ -265,6 +270,7 @@ static void other_sample(void); static void th_sample(void); static void th_json
    decoded (the hub's "fast CAN data not detected on this car" note). Not fast: the speed comes from the slow SPD (mph
    converted) and the wheel speeds from the 2D 0x130 frame, so the Speed page still moves on a car without the can1 mirror. */
 static int fast_seen;
+static int batt_fast = 1;   /* BATT_KW comes from a 10 Hz frame (0x595); 0 = from the ~2 Hz NE 0x2FC, then it is not a "fast feed" */
 static const char *fast_src(void);
 static void write_fast(void){
   char tmp[300]; snprintf(tmp,sizeof tmp,"%s.tmp",p_fast); FILE *o=fopen(tmp,"w"); if (!o) return;
@@ -584,14 +590,48 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
     if (len >= 4 && B(3) && car_ev6()) put(BT_MAX, (int8_t)B(3), "3DH:2FC");
     if (len == 8 && ifi == 1 && !eff && car_ioniq5() && B(2) && B(3) && (int8_t)B(3) >= (int8_t)B(2))
       put(BT_MAX, (int8_t)B(3), "can1:2FC");
+    /* NE (can1 only): B0:B1 = pack current, signed 16 bit LE x0.1 A, + = discharge, - = regen / charging (same sign as the
+       2D-family BATT_A). Checked on a 150 s drive (up to 43 km/h, -38 .. +71 A): V x A follows the motor power with
+       correlation 0.955 and slope 0.993, plus about 1-2 kW of 12 V / climate load. BATT_KW = this current x the latest
+       pack voltage from 0x237 (that frame is ~2 Hz as well, so a voltage up to 10 s old is used, a missing one leaves
+       BATT_KW alone). About 2 Hz: it is NOT a fast feed (batt_fast = 0, see fast_src / fast_power). */
+    if (len == 8 && ifi == 1 && !eff && car_ioniq5()){
+      int ar = (int16_t)(B(0) | (B(1)<<8));
+      if (ar > -5000 && ar < 5000){                                          /* +-500 A; 0x7FFF-type fillers are rejected */
+        double I = ar*0.1;
+        put(BATT_A, I, "can1:2FC");
+        batt_fast = 0;
+        if (ok(BATT_V) && now_ms() - ft[BATT_V] <= 10000){
+          double V = fv[BATT_V];
+          put(BATT_KW, ((long)(V*I*0.1 + (V*I >= 0 ? 0.5 : -0.5)))/100.0, "can1:2FC");    /* V x A, 0.01 kW */
+        }
+      }
+    }
     return;
-  /* NE 72.6 kWh, I-CAN BMS1: B2/2 agrees with OBD BMS SoC, B5:B6 LE/10 with HV voltage.
-     0x2FC B0 matches discharge current in the stand log; do not decode current or pack power until
-     the full width/sign and negative/charging values have been confirmed. */
-  case 0x237: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;
+  /* NE 72.6 kWh, I-CAN BMS1: B2/2 agrees with OBD BMS SoC, B5:B6 LE/10 with HV voltage. EV6: same frame, supplied
+     values 66 % BMS SoC and 739.9 V (= 3.85 V per cell on its 192 cells). The pack current of the same family is in
+     0x2FC B0:B1 (above, NE only: the EV6 current is not verified). */
+  case 0x237: NEED(fam == 2); if (!car_egmp() || ifi != 1 || eff || len != 8) return;
     if (B(2) && B(2) <= 200) put(BMSSOC, B(2)*0.5, "can1:237");
     v = B(5) | (B(6)<<8);
     if (v >= 1000 && v <= 10000) put(BATT_V, v*0.1, "can1:237");
+    return;
+  /* NE 72.6 kWh, I-CAN BMS (paired OBD data): 0x2FB B6/B7 = min/max cell voltage x0.02 V. The pack has 180 cells:
+     pack V / 180 lies between them in every recorded frame. Same scale as the 2D-family CV_MIN/CV_MAX (0x595).
+     EV6 (same IDs, 192 cells): 739.9 V / 192 = 3.85 V against 3.84 V in the supplied EV6 values. */
+  case 0x2FB: NEED(fam == 2); if (!car_egmp() || ifi != 1 || eff || len != 8) return;
+    if (B(6) && B(7) && B(6) <= B(7)){ put(CV_MIN, B(6)*0.02, "can1:2FB"); put(CV_MAX, B(7)*0.02, "can1:2FB"); }
+    return;
+  /* NE: 0x236 B4:B5 LE x0.01 kW = BMS maximum charge power, B6:B7 LE x0.01 kW = maximum discharge power. The charge
+     limit rises with battery temperature (6 degC ~150 kW ... 9 degC ~190 kW in the recorded stand logs). */
+  case 0x236: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;
+    v = B(4) | (B(5)<<8); if (v > 0 && v <= 50000) put(BMS_CHG_KW, v*0.01, "can1:236");
+    v = B(6) | (B(7)<<8); if (v > 0 && v <= 50000) put(BMS_DIS_KW, v*0.01, "can1:236");
+    return;
+  /* NE and EV6: 0x25C B4:B5 LE x2 Wh = remaining battery energy as the BMS reports it. It is proportional to the BMS SoC
+     (about 0.6 kWh per %), NOT the 70-72.6 kWh pack size: do not derive the battery capacity from it. */
+  case 0x25C: NEED(fam == 2); if (!car_egmp() || ifi != 1 || eff || len != 8) return;
+    v = B(4) | (B(5)<<8); if (v > 0 && v <= 50000) put(BMS_REM_WH, v*2.0, "can1:25C");
     return;
   /* Oldcustard cdae7fe: SoC, 0.5 %/bit. The 29-bit form is on can1 at ~5 Hz for the whole drive, while 0x2FC (above) is
      change-driven and often absent for a whole drive (Maps then got the 50 % fallback); on the owner's car it changes to
@@ -607,6 +647,9 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
       put(COOL_ACT, B(3), "can1:364");
       put(BT_HEATER_TEMP, (int8_t)B(4), "can1:364");
       put(BT_WCS_INLET, (int8_t)B(5), "can1:364");
+      /* B7 = outside temperature, signed degC, 1 degC steps (reported by the owner; consistent with the stand logs: 5, 5 and
+         4 degC on a December day, constant while the battery heater ran). Not the 2D-family raw-40 form. NE only. */
+      { int a = (int8_t)B(7); if (a >= -40 && a <= 60) put(AMB, a, "can1:364"); }
     }
     return;
   case 0x2B7: case 0xAC2B502: NEED(fam == 2); put(DTE, (B(1)&7)*256 + B(0), "3DH:2B7"); return;      /* VCU_DteBaseVal */
@@ -1155,7 +1198,7 @@ static void chg_write(int force){
  *  prnd gear selector 0 D, 1 P, 2 R, 3 N (Inster can1 0x490 B2 >> 4, theory; 3D-High 0x036 B4 mapped, from a drive), -1 = not seen. */
 static double fv0(int f){ int g = out_map(f); return g >= 0 ? fv[g] : 0.0; }
 static void fast_power(FILE *o){
-  int pok = fresh(BATT_KW); double bkw = ok(BATT_KW) ? fv[BATT_KW] : 0.0;
+  int pok = fresh(BATT_KW) && batt_fast; double bkw = ok(BATT_KW) ? fv[BATT_KW] : 0.0;
   double mkw = fresh(KW1) ? fv[KW1] : fv0(KW);
   int sg = out_map(SPD); int moving = sg >= 0 && fv[sg] > 1.0;
   int chg = pok && !moving && bkw < -0.5 && (CH.on || (ok(CHG) && fv[CHG] == 1));
@@ -1235,7 +1278,7 @@ static void th_json(FILE *o){
 /* FAST_SRC: "fast" while a can1 10 Hz value (SPD1 speed, BATT_KW pack power, KW1 motor power) is fresh (<= 3 s),
    "slow" while only the can0 values (SPD, KW, SOC) exist, "none" before any. FAST_SEEN: a fast frame has been seen. */
 static const char *fast_src(void){
-  if (fresh(SPD1) || fresh(BATT_KW) || fresh(KW1)) return "fast";
+  if (fresh(SPD1) || (fresh(BATT_KW) && batt_fast) || fresh(KW1)) return "fast";
   if (!fset[SPD] && !fset[KW] && !fset[SOC]) return "none";
   return "slow"; }
 
