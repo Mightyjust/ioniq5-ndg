@@ -53,6 +53,25 @@ Item {
     property int thermalDrive: choice("AA_EV_THERMAL_DRIVE", 0)
     property int thermalHeater: choice("AA_EV_THERMAL_HEATER", 0)
     property int thermalAmbient: choice("AA_EV_THERMAL_AMB", 0)
+    // extended Google energy-model fields (AA_EV_VEM / AA_EV_HEATPUMP; shim status file /tmp/ev_aa_vem.json)
+    property int vemMode: choice("AA_EV_VEM", 1)
+    property int vemHeatPump: choice("AA_EV_HEATPUMP", 0)
+    property var vemData: ({})
+    property real vemNow: 0
+    property bool vemFresh: vemData.time > 0 && vemNow - vemData.time >= 0 && vemNow - vemData.time <= 20
+    property bool vemMatches: vemFresh && vemData.level === vemMode
+    property string vemStatus: vemMode === 0 ? (thermalOn && vemFresh && !vemMatches ? "Applying Off…" : "Off (selected)") : !thermalOn ? "Enable EV model first"
+                    : !vemFresh ? "Waiting for AA model" : !vemMatches ? "Applying settings…"
+                    : vemData.active !== 1 ? String(vemData.why || "not active for this car")
+                    : vemMode === 2 ? "Live + experimental values sent" : "Live values sent"
+    function vemVal(key, digits, unit) {
+        var v = cc.vemData[key]
+        return cc.vemMatches && cc.vemData.active === 1 && typeof v === "number" && isFinite(v) ? v.toFixed(digits) + unit : "--"
+    }
+    function vemText(key, unit) {
+        var v = cc.vemData[key]
+        return cc.vemMatches && cc.vemData.active === 1 && v !== undefined && v !== null && v !== "" ? String(v) + unit : "--"
+    }
     property var thermalData: ({})
     property real thermalNow: 0
     property bool thermalFresh: thermalData.time > 0 && thermalNow - thermalData.time >= 0 && thermalNow - thermalData.time <= 20
@@ -95,6 +114,16 @@ Item {
             cc.thermalData = j && typeof j.time === "number" ? j : ({})
         })
     }
+    function refreshVem() {
+        cc.vemNow = Date.now() / 1000
+        if (!cc.pg || !cc.showThermal) return
+        cc.pg.readFile("/tmp/ev_aa_vem.json", function(t) {
+            var j = null
+            try { j = JSON.parse(t) } catch (e) { j = null }
+            cc.vemNow = Date.now() / 1000
+            cc.vemData = j && typeof j.time === "number" ? j : ({})
+        })
+    }
     function refreshEv() {
         if (!cc.pg) return
         cc.pg.readFile("/tmp/ev_aa_model.log", function(t) {
@@ -124,7 +153,7 @@ Item {
         if (w.indexOf("no battery size known: the default") === 0) return "battery size not read from the car: the default variant (set it below if wrong)"
         return w
     }
-    Timer { interval: 6000; running: true; repeat: true; triggeredOnStart: true; onTriggered: { cc.refreshEv(); cc.refreshThermal() } }
+    Timer { interval: 6000; running: true; repeat: true; triggeredOnStart: true; onTriggered: { cc.refreshEv(); cc.refreshThermal(); cc.refreshVem() } }
     // ---------------- EV model ----------------
     NdgCard {
         width: cc.pg ? cc.pg.cw : 400; height: cc.height; title: "EV range in Google Maps"; note: "battery + charging model"
@@ -283,6 +312,63 @@ Item {
                     NdgRow { label: "Arrival charge"; vsize: 18; value: cc.thermalVal("arrival_soc", 1, " %", cc.thermalReady && cc.thermalOn) }
                     NdgRow { label: "Heater energy"; vsize: 18; value: cc.thermalVal("heater_kwh", 2, " kWh", cc.thermalReady && cc.thermalOn) }
                     NdgRow { label: "DC350 to 80%"; vsize: 18; value: cc.thermalVal("dc350_to80_min", 1, " min", cc.thermalReady && cc.thermalOn) }
+                }
+                // ---- extended Maps data: measured values the car reports, sent next to the model; no CAN writes
+                Rectangle { width: parent.width; height: 1; color: "#2E3036" }
+                Text { text: "Extended Maps data"; width: parent.width; elide: Text.ElideRight
+                       color: "#E6E8EA"; font.family: "HKMC_FONT_R"; font.pixelSize: 20 }
+                Row {
+                    width: parent.width; spacing: 6
+                    Repeater {
+                        model: [ { v: 0, t: "Off" }, { v: 1, t: "Live" }, { v: 2, t: "Extended (beta)" } ]
+                        Rectangle {
+                            width: (thermalColumn.width - 12) / 3; height: 48; radius: 10
+                            color: cc.pg ? cc.pg.chip(cc.vemMode === modelData.v) : "#2B2D33"
+                            border.color: cc.vemMode === modelData.v ? "#4CAF62" : "#43464D"
+                            opacity: cc.thermalBusy ? 0.6 : 1
+                            Text { anchors.centerIn: parent; width: parent.width - 8; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                                   color: "#F4F5F6"; font.family: "HKMC_FONT_R"; font.pixelSize: 17; text: modelData.t }
+                            MouseArea { anchors.fill: parent; enabled: !cc.thermalBusy; onClicked: cc.thermalPick("AA_EV_VEM", modelData.v) }
+                        }
+                    }
+                }
+                NdgRow { label: "Maps data status"; vsize: 18; value: cc.vemStatus
+                         valueColor: cc.vemMatches && cc.vemData.active === 1 ? "#5BD17A" : "#D9A441" }
+                Column {
+                    visible: cc.vemMode > 0
+                    width: parent.width; spacing: 8
+                    Text { text: "Heat pump reported to Maps"; width: parent.width; elide: Text.ElideRight
+                           color: "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: 18 }
+                    Row {
+                        width: parent.width; spacing: 6
+                        Repeater {
+                            model: [ { v: 0, t: "Car profile" }, { v: 1, t: "Not fitted" }, { v: 2, t: "Fitted" } ]
+                            Rectangle { width: (thermalColumn.width - 12) / 3; height: 44; radius: 8
+                                        color: cc.pg ? cc.pg.chip(cc.vemHeatPump === modelData.v) : "#2B2D33"
+                                        border.color: cc.vemHeatPump === modelData.v ? "#4CAF62" : "#43464D"; opacity: cc.thermalBusy ? 0.6 : 1
+                                        Text { anchors.centerIn: parent; width: parent.width - 6; elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter
+                                               color: "#F4F5F6"; font.family: "HKMC_FONT_R"; font.pixelSize: 16; text: modelData.t }
+                                        MouseArea { anchors.fill: parent; enabled: !cc.thermalBusy; onClicked: cc.thermalPick("AA_EV_HEATPUMP", modelData.v) } }
+                        }
+                    }
+                    NdgRow { label: "Outside to Maps"; vsize: 18; value: cc.vemVal("outside_c", 1, " °C"); src: cc.vemMatches ? String(cc.vemData.outside_source || "") : "" }
+                    NdgRow { label: "Battery temp to Maps"; vsize: 18; value: cc.vemVal("battery_c", 1, " °C"); src: cc.vemMatches && cc.vemData.battery_c !== null ? "coldest cell" : "" }
+                    NdgRow { label: "A/C to Maps"; vsize: 18; value: cc.vemText("hvac", "") }
+                    NdgRow { label: "Heat pump to Maps"; vsize: 18; src: cc.vemMatches ? String(cc.vemData.heat_pump_source || "") : ""
+                             value: !cc.vemMatches || cc.vemData.active !== 1 ? "--" : cc.vemData.heat_pump === 1 ? "fitted" : cc.vemData.heat_pump === 0 ? "not fitted" : "unknown" }
+                    NdgRow { label: "Auxiliary drain to Maps"; vsize: 18; value: cc.vemVal("aux_w", 0, " W")
+                             src: cc.vemMatches && cc.vemData.aux_w !== null ? "A/C + 12 V" + (cc.vemData.heater_counted === 1 ? " + battery heater" : "") : "" }
+                    Column {
+                        visible: cc.vemMode === 2
+                        width: parent.width; spacing: 8
+                        NdgRow { label: "Cold road load"; vsize: 18; value: cc.vemVal("road_a_add", 0, " N") }
+                        NdgRow { label: "Charging curves by temp."; vsize: 18; value: !cc.vemMatches || cc.vemData.active !== 1 ? "--" : cc.vemData.temp_tables === 1 ? "sent" : "not sent"
+                                 src: cc.vemMatches && cc.vemData.notes ? String(cc.vemData.notes) : "" }
+                        NdgRow { label: "Preconditioning data"; vsize: 18; value: !cc.vemMatches || cc.vemData.active !== 1 ? "--" : cc.vemData.precond === 1 ? "sent" : "not sent" }
+                        NdgRow { label: "Charging time"; vsize: 18; value: !cc.vemMatches || cc.vemData.active !== 1 ? "--" : cc.vemData.charge_time === 1 ? "sent (unverified)" : "not sent" }
+                    }
+                    Text { width: parent.width; wrapMode: Text.WordWrap; color: "#8A8F96"; font.family: "HKMC_FONT_R"; font.pixelSize: 14
+                           text: "Read-only: nothing is written to the car. Sent with the model; whether Maps uses a value is not confirmed." }
                 }
             }
         }

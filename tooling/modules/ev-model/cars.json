@@ -4,7 +4,10 @@
   "A car = its variants (one per battery size). The car is found by the MICOM car type (CARTYPE in /tmp/.ndg_car.conf), else PVV; EV_AA_CAR=<id or car> forces one.",
   "The battery size (setting, else the BMS value via CAN) picks the variant whose band_wh holds it; without a size the car's default variant is used.",
   "Keys left out of a variant take the 'defaults' (the Inster's estimates). curve_kw = DC charger output kW per display-SoC % 0..100 (101 values) for a pack of curve_ref_wh; omit it when unknown (Maps then shows charge time as unknown).",
-  "source: tested (checked on a car) / community / estimate. Add or fix a car by a pull request with a published source."
+  "source: tested (checked on a car) / community / estimate. Add or fix a car by a pull request with a published source.",
+  "vem_ext (0/1): the variant may use the extended Google energy model fields (ev_aa_model_shim.c, setting AA_EV_VEM; see VEM_EXTENSION_IONIQ5.md). Without it the frame is exactly the legacy one.",
+  "heat_pump: 1 = fitted (VEM 1.11 true), 0 = not fitted, omitted = unknown (field not sent). AA_EV_HEATPUMP overrides it.",
+  "road_a_cold: [[temp C, extra road-load constant N]...] ascending; the extra force is added to road_a by temperature (interpolated, held outside the range), only at AA_EV_VEM 2 and only with a live outside temperature."
  ],
  "defaults": {
   "mass_kg": 1500,
@@ -121,6 +124,9 @@
      "road_a_n": 195.0,
      "road_b": 0.0,
      "road_c": 0.46,
+     "heat_pump": 1,
+     "vem_ext": 1,
+     "road_a_cold": [[5,55],[10,0]],
      "dc_peak_w": 221000,
      "obc_w": 10500,
      "curve_ref_wh": 70000,

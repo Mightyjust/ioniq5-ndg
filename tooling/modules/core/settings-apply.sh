@@ -29,8 +29,8 @@ PCS_SH="$NDG_MODS/aa-cluster-tbt/_pcstop.sh"; [ -f "$PCS_SH" ] && . "$PCS_SH" &&
 OLD_DPI=$(get AA_DPI); OLD_NS=$(get AA_NOTICE_SKIP); OLD_AO=$(get AA_AUTO_OPEN); OLD_NF=$(get AA_NAV_FOCUS)
 OLD_EV=$(get AA_EV_MODEL); OLD_EVCAP=$(get AA_EV_CAP_WH)
 # >>> mod:ev-model
-# Registered numeric UI settings are the source of truth for thermal forecasts.
-ev_thermal_choices(){ grep -E '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=[0-9]+$' "$RAMC" 2>/dev/null | sort; }
+# Registered numeric UI settings are the source of truth for thermal forecasts and the extended Maps energy-model fields (VEM).
+ev_thermal_choices(){ grep -E '^AA_EV_(THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?|VEM|HEATPUMP)=[0-9]+$' "$RAMC" 2>/dev/null | sort; }
 OLD_EVTHERM=$(ev_thermal_choices)
 # <<< mod:ev-model
 OLD_TBT=$(get AA_CLUSTER_TBT); OLD_PC=$(get AA_PRECOND); OLD_RICH=$(get AA_NAV_RICH)
@@ -92,10 +92,10 @@ if { [ "$EVCAP" != "$OLD_EVCAP" ] || [ "$EVTHERM" != "$OLD_EVTHERM" ]; } && [ -f
   {
     # Preserve independent hand-set EV_AA_* options and all unrelated config.
     if [ "$EVCAP" != "$OLD_EVCAP" ]; then
-      grep -vE '^(EV_AA_CAPACITY_WH|AA_EV_CAP_WH|AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?)=' "$EVC"
+      grep -vE '^(EV_AA_CAPACITY_WH|AA_EV_CAP_WH|AA_EV_(THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?|VEM|HEATPUMP))=' "$EVC"
       [ "${EVCAP:-0}" -gt 1000 ] 2>/dev/null && echo "EV_AA_CAPACITY_WH=$EVCAP"
     else
-      grep -vE '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=' "$EVC"
+      grep -vE '^AA_EV_(THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?|VEM|HEATPUMP)=' "$EVC"
     fi
     [ -n "$EVTHERM" ] && printf '%s\n' "$EVTHERM"
     :

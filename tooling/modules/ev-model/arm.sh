@@ -127,6 +127,8 @@ fi
   [ -n "${EV_AA_THERMAL_MINUTES:-}" ] && echo "EV_AA_THERMAL_MINUTES=$EV_AA_THERMAL_MINUTES"
   [ -n "${EV_AA_THERMAL_DRIVE_KW:-}" ] && echo "EV_AA_THERMAL_DRIVE_KW=$EV_AA_THERMAL_DRIVE_KW"
   [ -n "${EV_AA_THERMAL_HEATER:-}" ] && echo "EV_AA_THERMAL_HEATER=$EV_AA_THERMAL_HEATER"
+  [ -n "${EV_AA_VEM:-}" ]          && echo "EV_AA_VEM=$EV_AA_VEM"
+  [ -n "${EV_AA_HEATPUMP:-}" ]     && echo "EV_AA_HEATPUMP=$EV_AA_HEATPUMP"
   [ -n "${EV_AA_ROAD_A:-}" ]       && echo "EV_AA_ROAD_A=$EV_AA_ROAD_A"
   [ -n "${EV_AA_FUEL_FIX:-}" ]     && echo "EV_AA_FUEL_FIX=$EV_AA_FUEL_FIX"
   [ -n "${EV_AA_CONNECTORS:-}" ]   && echo "EV_AA_CONNECTORS=$EV_AA_CONNECTORS"
@@ -134,12 +136,12 @@ fi
   [ -n "$DS" ] && echo "EV_AA_DBUS_SEND=$DS"
   # Append UI keys last: registered persistent choices override manual thermal
   # settings, while standalone manual config remains usable without the UI keys.
-  grep -E '^AA_EV_THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?=[0-9]+$' /tmp/.ndg_settings.conf 2>/dev/null || :
+  grep -E '^AA_EV_(THERMAL(_MIN|_DRIVE|_HEATER|_AMB)?|VEM|HEATPUMP)=[0-9]+$' /tmp/.ndg_settings.conf 2>/dev/null || :
 
 } > "$CONF"
-: >>"$SLOG"; : > /tmp/ev_aa_thermal.json; [ -p "$FIFO" ] || { rm -f "$FIFO"; mkfifo "$FIFO"; }
-chmod 666 "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json 2>/dev/null
-command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json >>"$L" 2>&1
+: >>"$SLOG"; : > /tmp/ev_aa_thermal.json; : > /tmp/ev_aa_vem.json; [ -p "$FIFO" ] || { rm -f "$FIFO"; mkfifo "$FIFO"; }
+chmod 666 "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json /tmp/ev_aa_vem.json 2>/dev/null
+command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$CONF" "$SLOG" "$FIFO" /tmp/ev_aa_thermal.json /tmp/ev_aa_vem.json >>"$L" 2>&1
 sed 's/^\(EV_AA_DBUS_ADDR=\).*/\1(verified session bus)/' "$CONF" >>"$L"
 echo "  SoC probe (what the shim will read): $(T 4 dbus-send --session --print-reply --reply-timeout=2000 --dest=com.lge.hkmc.avn.appfunc.appphev /PhevInterface com.lge.hkmc.avn.appfunc.appphev.phevinterface.get_bat_state 2>&1 | tr -s ' \n' ' ' | cut -c1-200)" >>"$L"
 

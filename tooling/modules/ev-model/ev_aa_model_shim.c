@@ -81,6 +81,9 @@
  *     EV_AA_DBUS_ADDR    EV_AA_DBUS_SEND  EV_AA_AUTOARM(1)  EV_AA_FUEL_FIX(1)
  *     EV_AA_CONNECTORS (default "2,5" = MENNEKES/Type2 + COMBO_2/CCS2, only
  *     used if the head unit advertises none; "0" disables)
+ *     AA_EV_VEM (alias EV_AA_VEM) 0 off / 1 live / 2 extended and AA_EV_HEATPUMP (alias EV_AA_HEATPUMP) 0 profile / 1 not fitted /
+ *     2 fitted: the extended energy-model fields of variants with "vem_ext" in cars.json (vem_ext.h, VEM_EXTENSION_IONIQ5.md);
+ *     the IONIQ 5 NE profile only, every other car keeps the legacy frame byte for byte.
  *   LOG: /tmp/ev_aa_model.log (fallback /run/ndg_ev/ev_aa_model.log)
  *
  * The .so is never dlclose()d: after 'disarm' it stays mapped but inert, so a
@@ -191,6 +194,8 @@ static double g_thermal_minutes = 0, g_thermal_drive_kw = 0;
 /* -1: no persisted UI key (legacy EV_AA_OUTSIDE_TEMP applies);
  * 0: explicitly use fresh CAN; 1..76: manual thermal-only ambient in C + 31. */
 static int g_thermal_ui_ambient = -1;
+/* extended energy-model fields (vem_ext.h): 0 off, 1 live data, 2 extended (experimental); heat pump: 0 profile, 1 not fitted, 2 fitted */
+static int    g_vem_level = 1, g_heatpump = 0;
 static int    g_autoarm = 1, g_fuel_fix = 1;
 static int    g_conn[8], g_nconn = 2;
 static char   g_dbus_addr[256], g_dbus_send[128] = "dbus-send";
@@ -242,6 +247,10 @@ static void set_kv(const char *k, const char *v)
         double x; if (config_num(v,0,76,&x) && x==(int)x) g_thermal_ui_ambient=(int)x;
         else g_thermal_config_ok=0;
     }
+    else if (!strcmp(k, "AA_EV_VEM") || !strcmp(k, "EV_AA_VEM")) {
+        double x; if (config_num(v,0,2,&x) && x==(int)x) g_vem_level=(int)x; }
+    else if (!strcmp(k, "AA_EV_HEATPUMP") || !strcmp(k, "EV_AA_HEATPUMP")) {
+        double x; if (config_num(v,0,2,&x) && x==(int)x) g_heatpump=(int)x; }
     else if (!strcmp(k, "EV_AA_AUTOARM"))      g_autoarm = atoi(v);
     else if (!strcmp(k, "EV_AA_FUEL_FIX"))     g_fuel_fix = atoi(v);
     else if (!strcmp(k, "EV_AA_DBUS_ADDR"))    snprintf(g_dbus_addr, sizeof g_dbus_addr, "%s", v);
@@ -260,11 +269,12 @@ static void load_config(void)
 {
     static const char *keys[] = { "EV_AA_CAPACITY_WH","EV_AA_CURVE","EV_AA_SOC","EV_AA_ROAD_A","EV_AA_OUTSIDE_TEMP",
         "EV_AA_AUTOARM","EV_AA_FUEL_FIX","EV_AA_DBUS_ADDR","EV_AA_DBUS_SEND","EV_AA_CONNECTORS","EV_AA_CAR",
-        "EV_AA_THERMAL","EV_AA_THERMAL_MINUTES","EV_AA_THERMAL_DRIVE_KW","EV_AA_THERMAL_HEATER" };
+        "EV_AA_THERMAL","EV_AA_THERMAL_MINUTES","EV_AA_THERMAL_DRIVE_KW","EV_AA_THERMAL_HEATER","EV_AA_VEM","EV_AA_HEATPUMP" };
     g_conn[0] = 2; g_conn[1] = 5; g_nconn = 2;     /* MENNEKES (Type 2) + COMBO_2 (CCS2) */
     g_thermal_mode = 1; g_thermal_heater = -1; g_thermal_minutes = g_thermal_drive_kw = 0;
     g_ambient_set = 0; g_outside_temp = 15.0f; g_thermal_config_ok = 1; g_thermal_ui_ambient = -1;
     g_capacity_wh = 0; g_cap_set = 0;              /* reload: a removed EV_AA_CAPACITY_WH line means auto again */
+    g_vem_level = 1; g_heatpump = 0;
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) { const char *e = getenv(keys[i]); if (e) set_kv(keys[i], e); }
     if (!g_dbus_addr[0]) { const char *e = getenv("DBUS_SESSION_BUS_ADDRESS"); if (e) snprintf(g_dbus_addr, sizeof g_dbus_addr, "%s", e); }
     FILE *f = fopen("/tmp/ev_aa_model.conf", "r");
@@ -340,9 +350,12 @@ static float charge_w(const struct car_variant *cv, int input_w, float soc, int 
 #include "thermal_model.h"
 static const int CHG_INPUT_W[] = { 350000, 150000, 100000, 50000, 25000, 11000, 7400, 3700, 2300 };
 static void emit_iwu(buf_t *p, int field, int mean){ emit_quantity_i(p, field, mean); }
-static int build_frame(unsigned char **out, size_t *outlen, const struct car_variant *phys, const struct car_variant *cv,
+#include "vem_ext.h"
+static struct vem_tbl g_vem_tbl;                      /* cache of the 8.2 sets (vem_ext.h) */
+/* ex = NULL: the legacy frame, byte for byte (Inster, EV6, fallback, AA_EV_VEM=0, or no usable data for the NE) */
+static int build_frame_ex(unsigned char **out, size_t *outlen, const struct car_variant *phys, const struct car_variant *cv,
                         int current_wh, int capacity_wh, float outside_temp, double road_a,
-                        const struct thermal_arrival *arrival)
+                        const struct thermal_arrival *arrival, const struct vem_ext *ex)
 {
     /* Preflight every DC table as a unit: an out-of-domain simulation
      * falls back to ALL baseline tables (never a mixture). AC stays unchanged. */
@@ -351,17 +364,21 @@ static int build_frame(unsigned char **out, size_t *outlen, const struct car_var
     for (int i = 0; adjusted && i < 5; i++)
         adjusted = thermal_table(cv, arrival, CHG_INPUT_W[i], capacity_wh, scenario[i]);
     if (adjusted) outside_temp = (float)arrival->ambient_c;
+    if (ex && ex->have_outside) outside_temp = ex->outside_c;   /* 1.7 is the CURRENT value, whatever the thermal mode */
     if (current_wh < 1) current_wh = 1;              /* Maps drops the model if 1.3 is 0 */
     buf_t vi; buf_init(&vi);
     emit_iwu(&vi, 2, phys->mass_kg);
     emit_iwu(&vi, 3, current_wh);
     emit_iwu(&vi, 4, capacity_wh);
+    if (ex && ex->hvac) buf_vfield(&vi, 5, (uint64_t)ex->hvac);              /* hvac_status 1 off / 2 on */
     buf_i32f(&vi, 6, g_air_density);
     buf_i32f(&vi, 7, outside_temp);
+    if (ex && ex->have_batt) buf_i32f(&vi, 8, ex->batt_c);                  /* battery_temp_celsius */
     buf_vfield(&vi, 9, (uint64_t)(long)phys->motor_w);
     if (cv) buf_vfield(&vi, 10, (uint64_t)((long)cv->dc_peak_w * capacity_wh / cv->curve_ref_wh));
+    if (ex && ex->heat_pump >= 0) buf_vfield(&vi, 11, (uint64_t)ex->heat_pump);   /* heat_pump_equipped */
     buf_t road; buf_init(&road);
-    emit_fquantity(&road, 1, (float)road_a);
+    emit_fquantity(&road, 1, (float)(road_a + (ex ? ex->road_a_add : 0.0)));
     emit_fquantity(&road, 2, (float)phys->road_b);
     emit_fquantity(&road, 3, (float)phys->road_c);
     /* 4: regen limit vs stored energy (Inster: -43 kW seen on the car; 60 kW assumed, tapering to 10 kW at full) */
@@ -371,6 +388,14 @@ static int build_frame(unsigned char **out, size_t *outlen, const struct car_var
         buf_msg(&regen, 1, &r); buf_free(&r); }
     buf_t vem; buf_init(&vem);
     buf_msg(&vem, 1, &vi); buf_msg(&vem, 2, &road); buf_msg(&vem, 4, &regen);
+    if (ex && ex->naux > 0) {                         /* 6: auxiliary_drain_at_time {1 relative_time_sec, 3 drain_watts} */
+        for (int i = 0; i < ex->naux; i++) {
+            buf_t d; buf_init(&d);
+            if (ex->aux_t[i] > 0) buf_vfield(&d, 1, (uint64_t)ex->aux_t[i]);
+            emit_iwu(&d, 3, ex->aux_w[i]);
+            buf_msg(&vem, 6, &d); buf_free(&d);
+        }
+    }
     if (cv) {
         /* 8.1 charge-time tables: for each charger power, (Wh still to full, seconds to full) at headroom 100..10 % (5 %),
            9..1 % (1 %), 0.5 %. Time = integral over SoC of (capacity/100 Wh per %) / battery power. */
@@ -392,8 +417,16 @@ static int build_frame(unsigned char **out, size_t *outlen, const struct car_var
             }
             buf_msg(&curves, 1, &row); buf_free(&row);
         }
+        /* 8.2: the same tables keyed by battery temperature (level 2). Not together with the thermal mode 2 tables: that
+           mode already bends 8.1 for the cold, so Maps would apply the temperature twice. */
+        if (ex && ex->temp_tables && !adjusted && cv->thermal.enabled) vem_emit_temp_tables(&curves, cv, capacity_wh, ex, &g_vem_tbl);
         /* field 8 = ChargingCurves; its field 1 entries are already the repeated ChargingCurveAtPower in <curves> */
         buf_msg(&vem, 8, &curves); buf_free(&curves);
+        if (ex && ex->have_ctime) {                   /* 9: current_charging_time {1 target_battery_level_wh, 2 time_remaining_secs} */
+            buf_t ct; buf_init(&ct); buf_vfield(&ct, 1, (uint64_t)(long)ex->ctime_wh); emit_iwu(&ct, 2, ex->ctime_s);
+            buf_msg(&vem, 9, &ct); buf_free(&ct);
+        }
+        if (ex && ex->temp_tables && !adjusted && cv->thermal.enabled) vem_emit_precond(&vem, cv, capacity_wh, ex);
     }
     buf_free(&vi); buf_free(&road); buf_free(&regen);
     buf_t frame; buf_init(&frame);
@@ -403,6 +436,9 @@ static int build_frame(unsigned char **out, size_t *outlen, const struct car_var
     *out = frame.b; *outlen = frame.len;
     return adjusted;
 }
+__attribute__((unused)) static int build_frame(unsigned char **out, size_t *outlen, const struct car_variant *phys, const struct car_variant *cv,
+                        int current_wh, int capacity_wh, float outside_temp, double road_a, const struct thermal_arrival *arrival)
+{ return build_frame_ex(out, outlen, phys, cv, current_wh, capacity_wh, outside_temp, road_a, arrival, NULL); }   /* legacy frame */
 
 /* ============================================== SoC: CAN first, session D-Bus as the fallback (passive) */
 static int g_last_soc = -1;   /* SoC of the last model sent */
@@ -509,6 +545,106 @@ static void thermal_publish(const char *buf, const char *error, const struct the
     FILE *f=fopen("/tmp/ev_aa_thermal.json","w");
     if (f) { thermal_status_json(f,time(NULL),buf,error,arr,adjusted,eta); fclose(f); }
 }
+/* ============================================== extended energy-model inputs (vem_ext.h; IONIQ 5 NE profile)
+ * Every value is either read from the CAN decoder with its own freshness limit, taken from the profile, or left out: nothing
+ * is invented as a live value. Sources, ranges and limits: VEM_EXTENSION_IONIQ5.md. */
+static struct vem_hyst g_hvac_h; static struct vem_auxf g_aux_f; static double g_cold_a_applied; static int g_cold_a_init;
+struct vem_info {                      /* what the last frame carried, for the hub status file */
+    int level, active; const char *why;
+    const char *outside_src, *hp_src;
+    double aux_base_w, heater_w; int heater_counted;
+    const char *notes;
+};
+static int vem_json_ok(const char *buf, const char *key, double max_age, double lo, double hi, double *v)
+{ return buf && fresh_num(buf, key, max_age, v) && *v >= lo && *v <= hi; }
+/* thermal_adjusted: the thermal mode 2 tables are being sent (8.2 / 10 would apply the temperature a second time) */
+static int vem_collect(struct vem_ext *ex, struct vem_info *inf, const struct car_variant *phys, const struct car_variant *cv,
+                       int cap, time_t now, const char *buf, int thermal_adjusted)
+{
+    double v, v2;
+    memset(ex, 0, sizeof *ex); memset(inf, 0, sizeof *inf); ex->heat_pump = -1;
+    inf->level = g_vem_level; inf->outside_src = "none"; inf->hp_src = "none"; inf->why = ""; inf->notes = "";
+    if (g_vem_level <= 0) { inf->why = "AA_EV_VEM=0 (legacy frame)"; return 0; }
+    if (!phys->vem_ext) { inf->why = "this profile has no extended fields (legacy frame)"; return 0; }
+    ex->level = g_vem_level; inf->active = 1;
+    /* 1.7: the car's current outside temperature, independent of the thermal mode. Without it the legacy value stays
+       (configured EV_AA_OUTSIDE_TEMP, else the 15 C default: a profile default, never reported as measured) */
+    if (vem_json_ok(buf, "AMB", 120000, -40, 60, &v)) { ex->have_outside = 1; ex->outside_c = (float)v; inf->outside_src = "CAN"; }
+    else inf->outside_src = g_ambient_set ? "configured" : "default (15 C, not measured)";
+    /* 1.8: the coldest measured cell temperature: charge acceptance and heating are limited by the cold side */
+    if (vem_json_ok(buf, "BT_MIN", 30000, -30, 60, &v)) { ex->have_batt = 1; ex->batt_c = (float)v; }
+    /* 1.11: the profile (confirmed on the reference car), or the hub choice */
+    if (g_heatpump == 1) { ex->heat_pump = 0; inf->hp_src = "hub: not fitted"; }
+    else if (g_heatpump == 2) { ex->heat_pump = 1; inf->hp_src = "hub: fitted"; }
+    else if (phys->heat_pump >= 0) { ex->heat_pump = phys->heat_pump; inf->hp_src = "profile"; }
+    /* 1.5 and 6: climate power (NE: ACW = the whole DATC consumption), 12 V system and battery heater */
+    double acw = 0, ldc = 0, ptc = 0, rpm = 0, hw = 0;
+    int have_acw = vem_json_ok(buf, "ACW", 10000, 0, 20000, &acw), have_rpm = vem_json_ok(buf, "AC_RPM", 10000, 0, 9000, &rpm);
+    ex->hvac = vem_hvac(&g_hvac_h, have_acw || have_rpm, (have_acw && acw >= 150.0) || (have_rpm && rpm > 0), now);
+    if (have_acw && vem_json_ok(buf, "LDCW", 10000, 0, 5000, &ldc)) {
+        if (vem_json_ok(buf, "PTCW", 10000, 0, 20000, &v2)) ptc = v2;
+        double base = acw + ptc + ldc;
+        inf->aux_base_w = base;
+        int heater_on = vem_json_ok(buf, "BT_HEATER", 120000, 0, 6000, &hw) && hw > 200;
+        struct thermal_state live = { 0, 0 }; double amb = ex->have_outside ? ex->outside_c : (g_ambient_set ? g_outside_temp : 10.0), mins = -1;
+        if (heater_on && phys->thermal.enabled && thermal_live_temp(buf, &live)) mins = vem_heater_minutes(phys, live, amb, hw / 1000.0);
+        if (heater_on && mins > 0) {              /* the heater is bounded by the thermal model: it stops near Tmin 20 C */
+            int t1 = (int)(mins * 60 + 0.5); if (t1 < 60) t1 = 60;
+            int w0 = vem_aux_filter(&g_aux_f, base + hw, now);
+            ex->naux = 3; ex->aux_t[0] = 0; ex->aux_w[0] = w0;
+            ex->aux_t[1] = t1; ex->aux_w[1] = w0;
+            ex->aux_t[2] = t1 + 60; ex->aux_w[2] = (int)vem_rnd(base / 100.0) * 100;
+            inf->heater_w = hw; inf->heater_counted = 1;
+        } else {
+            ex->naux = 1; ex->aux_t[0] = 0; ex->aux_w[0] = vem_aux_filter(&g_aux_f, base, now);
+            inf->heater_w = heater_on ? hw : 0;
+            if (heater_on) inf->notes = "heater running but its duration is unknown: not counted";
+        }
+    }
+    if (g_vem_level < 2) return 1;
+    /* ---- level 2 (experimental, model-based) */
+    if (!g_road_a_set && ex->have_outside) vem_cold_a_filter(&g_cold_a_applied, &g_cold_a_init, vem_cold_a(phys, ex->outside_c));
+    ex->road_a_add = g_road_a_set ? 0.0 : g_cold_a_applied;
+    struct thermal_state live2 = { 0, 0 };
+    double tamb = ex->have_outside ? ex->outside_c : (g_ambient_set ? g_outside_temp : 10.0);
+    if (cv && cv->thermal.enabled && cap >= cv->band_lo && cap <= cv->band_hi) {
+        if (thermal_adjusted) inf->notes = "thermal mode 2 is active: no 8.2 / 10 (the temperature is applied once)";
+        else {
+            ex->temp_tables = 1; ex->tbl_ambient = (double)vem_rnd(tamb);
+            if (thermal_live_temp(buf, &live2)) { ex->have_pre = 1; ex->pre_live = live2; ex->pre_ambient = tamb; }
+        }
+    }
+    /* 9: charging time while plugged in (decoded from the car's own messages; no charging recording exists to verify it) */
+    if (vem_json_ok(buf, "CHG", 30000, 0, 1, &v) && v == 1) {
+        int dc = vem_json_ok(buf, "CHGQ", 30000, 0, 1, &v2) && v2 == 1, ok = 0;
+        double mins, tgt = 100;
+        if (vem_json_ok(buf, dc ? "RTIMEQ" : "RTIME", 30000, 1, 1440, &mins)) {
+            if (vem_json_ok(buf, dc ? "TSOCQ" : "TSOC", 30000, 1, 100, &v) ) tgt = v;
+            ok = 1;
+        }
+        if (ok) { ex->have_ctime = 1; ex->ctime_wh = (int)(tgt * cap / 100.0 + 0.5); ex->ctime_s = (int)(mins * 60 + 0.5); }
+    }
+    return 1;
+}
+static const char *vem_hvac_name(int h) { return h == 2 ? "on" : h == 1 ? "off" : "unknown"; }
+static void vem_status_json(FILE *f, time_t now, const struct vem_ext *ex, const struct vem_info *inf, size_t frame_len)
+{
+    fprintf(f, "{\"time\":%ld,\"level\":%d,\"active\":%d,\"why\":\"%s\",\"frame_len\":%zu,", (long)now, inf->level, inf->active, inf->why, frame_len);
+    if (!inf->active) { fputs("\"fields\":[]}", f); return; }
+    if (ex->have_outside) fprintf(f, "\"outside_c\":%.1f,", ex->outside_c); else fputs("\"outside_c\":null,", f);
+    fprintf(f, "\"outside_source\":\"%s\",", inf->outside_src);
+    if (ex->have_batt) fprintf(f, "\"battery_c\":%.1f,", ex->batt_c); else fputs("\"battery_c\":null,", f);
+    fprintf(f, "\"hvac\":\"%s\",\"heat_pump\":%d,\"heat_pump_source\":\"%s\",", vem_hvac_name(ex->hvac), ex->heat_pump, inf->hp_src);
+    if (ex->naux > 0) fprintf(f, "\"aux_w\":%d,\"aux_base_w\":%.0f,\"heater_w\":%.0f,\"heater_counted\":%d,", ex->aux_w[0], inf->aux_base_w, inf->heater_w, inf->heater_counted);
+    else fputs("\"aux_w\":null,\"aux_base_w\":null,\"heater_w\":null,\"heater_counted\":0,", f);
+    fprintf(f, "\"road_a_add\":%.0f,\"temp_tables\":%d,\"precond\":%d,\"charge_time\":%d,\"notes\":\"%s\"}", ex->road_a_add, ex->temp_tables, ex->have_pre && ex->temp_tables, ex->have_ctime, inf->notes);
+}
+static void vem_publish(time_t now, const struct vem_ext *ex, const struct vem_info *inf, size_t frame_len)
+{
+    FILE *f = fopen("/tmp/ev_aa_vem.json", "w");
+    if (f) { vem_status_json(f, now, ex, inf, frame_len); fclose(f); }
+}
+
 static int read_soc_can(void)
 {
     static char buf[16384]; double v, age;
@@ -996,9 +1132,11 @@ static void send_tick(void)
         if (now - g_soc_t > 30) thermal_error = "SoC stale for forecast";
         else thermal_error = thermal_arrival_from_json(thermal_can,cv,cap,soc,&live,&arrival,&heater_kw,&ambient_src);
     }
-    int adjusted = build_frame(&frame, &flen, phys, cv, cur, cap,
+    struct vem_ext vex; struct vem_info vinf;
+    int vem_on = vem_collect(&vex, &vinf, phys, cv, cap, now, thermal_can, !thermal_error && g_thermal_mode == 2);
+    int adjusted = build_frame_ex(&frame, &flen, phys, cv, cur, cap,
         g_outside_temp, g_road_a_set ? g_road_a : phys->road_a,
-        !thermal_error && g_thermal_mode == 2 ? &arrival : NULL);
+        !thermal_error && g_thermal_mode == 2 ? &arrival : NULL, vem_on ? &vex : NULL);
     if (!thermal_error && arrival.soc < 80) {
         double table[TH_BINS + 1];
         if (thermal_table(cv,&arrival,350000,cap,table))
@@ -1018,10 +1156,16 @@ static void send_tick(void)
     if (still) {
         p_qout(router, ch, frame, flen);            /* copies; we free (sendSensorBatch idiom) */
         if (thermal_profile) thermal_publish(thermal_can,thermal_error,&arrival,adjusted,eta);
+        if (phys->vem_ext) vem_publish(now, &vex, &vinf, flen);
         g_sent++;
         if (g_sent == 1 || soc != g_last_soc || g_sent % 12 == 0)
             lg("ENERGY MODEL SENT #%lu: %d Wh of %d Wh (soc=%d%% from %s) car=%s curve=%s ch=%u len=%zu phone_requested_23=%d",
                g_sent, cur, cap, soc, src, phys->id, cv ? cv->id : "none", (unsigned)ch, flen, g_req23);
+        if (phys->vem_ext && (g_sent == 1 || g_sent % 12 == 0))
+            lg("VEM ext level %d%s%s: outside %.1f C (%s) battery %s hvac %s heat_pump %d (%s) aux %s road_a +%.0f N 8.2=%d 10=%d 9=%d%s%s",
+               vinf.level, vem_on ? "" : " INACTIVE: ", vem_on ? "" : vinf.why, vex.have_outside ? vex.outside_c : g_outside_temp, vinf.outside_src,
+               vex.have_batt ? "measured" : "none", vem_hvac_name(vex.hvac), vex.heat_pump, vinf.hp_src, vex.naux ? "measured" : "none",
+               vex.road_a_add, vex.temp_tables, vex.have_pre && vex.temp_tables, vex.have_ctime, vinf.notes[0] ? " NOTE: " : "", vinf.notes);
         g_last_soc = soc;
     }
     free(frame);

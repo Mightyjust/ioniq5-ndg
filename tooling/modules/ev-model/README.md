@@ -35,6 +35,12 @@ manual horizon, load, heater assumption and outside temperature choices plus fre
 Default diagnosis-only; explicit Active mode is required for adaptive Android Auto DC tables. Heater choices
 are model hypotheses, never heater commands. The 70 kWh size and thermal settings are registered in MODULES.conf.
 See [THERMAL_IONIQ5.md](THERMAL_IONIQ5.md) for calibration, config, tests, and limitations.
+**IONIQ 5 extended Maps data** (`AA_EV_VEM` 0 off / 1 live / 2 extended beta, `AA_EV_HEATPUMP`): for the same profile the frame can also
+carry the outside and battery temperature, A/C state, heat pump, the measured auxiliary drain (A/C + 12 V + battery heater) and, in
+level 2, a cold road load, charging curves by battery temperature, preconditioning data and the charging time. Every
+value is either measured now with a freshness limit, a fixed profile fact or a labelled model estimate; stale or invalid values are
+left out, other cars keep their frame byte for byte, nothing is written to the car. Which fields, from where, what is verified and what
+needs a car test: [VEM_EXTENSION_IONIQ5.md](VEM_EXTENSION_IONIQ5.md).
 To add a car or a curve, edit `cars.json` with a published source and open a pull request.
 **SoC:** the cluster value from `ndg_canrx` (floored like the cluster, Oldcustard), else D-Bus `get_bat_state`; junk
 doubles from 3D-High cars are rejected (Oldcustard, ultragain). The last valid SoC is used for 2 min, then no model.

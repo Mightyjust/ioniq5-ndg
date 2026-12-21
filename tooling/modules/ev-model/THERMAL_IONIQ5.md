@@ -22,6 +22,10 @@ suite/its x3a expectation are not modified here.
 Default `AA_EV_THERMAL=1` (Diagnosis) is log/UI-only; baseline AA charge curves still sent.
 Mode 2 is an explicit test, not a production recommendation.
 
+The measured/extended Maps fields (outside and battery temperature, A/C, heat pump, auxiliary drain, temperature-keyed charge curves
+8.2, preconditioning 10) are a separate setting, `AA_EV_VEM`, documented in [VEM_EXTENSION_IONIQ5.md](VEM_EXTENSION_IONIQ5.md). They share the
+thermal model of this document; with mode 2 active the 8.2 and 10 blocks are omitted so the temperature is applied only once.
+
 ## Calibration
 
 Source: the five historical Car Scanner CSV recordings (misnamed .eml) and the
@@ -223,6 +227,8 @@ python3 gen_cars.py
 python3 test_ioniq5_settings.py
 gcc -O2 -std=gnu99 -Wall -Wextra -Wno-unused-function   -o /tmp/test_ioniq5_thermal test_ioniq5_thermal.c -ldl -lpthread
 /tmp/test_ioniq5_thermal thermal_ioniq5_fixtures.csv
+gcc -O2 -std=gnu99 -Wall -Wextra -Wno-unused-function   -o /tmp/test_vem_ext test_vem_ext.c -ldl -lpthread
+/tmp/test_vem_ext vem_legacy_golden.txt   # extended Maps fields + legacy frames byte-identical
 sh -n arm.sh
 sh -n ../core/settings-apply.sh
 NO_DOCKER=1 bash build_ev_aa_model.sh  # host syntax check only
