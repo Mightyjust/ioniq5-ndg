@@ -196,7 +196,7 @@ x3(){ # x3 <tag> <carconf text> <extra frame lines...>
   for l in "$@"; do echo "$l" >> "$T/$tag.txt"; done; printf "$cc" > "$T/$tag.conf"; rp "$T/$tag.txt" "$tag" "$T/$tag.conf"; }
 x3 x3a 'CARTYPE=NE\nOPTCANDB=Generation3High\n' "6000 can0 2FC 8 00 00 EC 1E 00 00 00 A0" "6001 can0 3AA 8 00 00 00 00 02 00 00 00" \
    "6002 can1 0C832001 8 00 00 00 00 00 00 00 9F" "6003 can1 0C832001 8 00 00 00 00 00 00 00 00" "6004 can0 2FC 8 00 00 00 1E 00 00 00 00" \
-   "6005 can1 364 8 00 00 00 60 14 12 00 00"
+   "6005 can1 364 8 10 00 00 60 14 12 00 00"
 [ "$(J x3a "s['BT_MIN'],s['BT_MAX'],s['CDOOR'],s['SOC'],s['SOC_SRC'],s['COOL_ACT'],s['BT_HEATER_TEMP'],s['BT_WCS_INLET'],s['BT_INLET'],s['BT_OUTLET']")" = "-20|None|1|79.5|3DH:321|96|20|18|None|None" ] \
   && ok "Ioniq 5 (NE): BT_MIN -20 C (0x2FC B2, a later 0 ignored; the can0 mirror B3 gives no BT_MAX), CDOOR 1 = open (0x3AA), SoC 79.5 from 0x0C832001 (0 rejected on both IDs); can1 0x364: COOL_ACT 96 (raw), BT_HEATER_TEMP 20 C, BT_WCS_INLET 18 C, and not the EV6 BT_INLET/BT_OUTLET" \
   || ko "x3a $(J x3a "s['BT_MIN'],s['BT_MAX'],s['CDOOR'],s['SOC'],s['SOC_SRC'],s['COOL_ACT'],s['BT_HEATER_TEMP'],s['BT_WCS_INLET'],s['BT_INLET'],s['BT_OUTLET']")"

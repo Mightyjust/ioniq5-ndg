@@ -231,6 +231,68 @@ CF_Bms_FstCha) or > 12 kW. Tested in `test_canrx.sh` (load, regen, heater, the r
 | `BATT_A` | can1 0x2FC B0:B1 | **signed** LE ×0.1 A, + = discharge, − = regen / charging | Checked on a 150 s drive (up to 43 km/h): −38.1 … +71.1 A. Per second V × A against the decoded motor power `KW`: correlation 0.955, least-squares slope 0.993, offset about 1–2 kW (12 V / climate load; 1.2 kW standing). In the stand logs 1.4–10.3 A and the integral V × A matches the BMS-SoC drop (0.77 kWh/%). Frames about every 0.5 s. Values beyond ±500 A are rejected. NE only; the EV6 current is not verified |
 | `BATT_KW` | computed | `BATT_V × BATT_A / 1000`, 0.01 kW, + = out of the pack | `BATT_A` of each 0x2FC frame × the latest 0x237 pack voltage (not older than 10 s; otherwise the value is left as it was). Source tag `can1:2FC`. About 2 Hz, so on NE it is **not** reported as the "fast feed" (`FAST_SRC` stays `slow`, `FAST_SEEN` 0, the 100 ms `p` block keeps `ok` 0): the hub reads it from the 500 ms state JSON. The derived charging curve and the power accounting (`OTHER_KW`) remain 2D-family only |
 
+### NE Gen5W Ioniq 5 — chassis (fast feed `/tmp/.ndg_fast.json`, Speed page)
+
+Fitted on the 2026-12-20 drive (about 540 s, 0–43.5 km/h, several turns, one full-lock turn; `can_all.192457.log`) and checked against
+the three stand logs. All on **can1** (the can0 mirror of `0x0A2` is ignored), dlc 8, NE only (the EV6 is not verified). They feed the
+fast-feed fields `w[]` / `steer` / `yaw` / `lat` / `lon` (flags `wok` / `sok` / `eok` / `lok`), not the 500 ms state JSON.
+
+| Fast-feed field | Source | Decode | Evidence |
+|---|---|---|---|
+| `w[0..3]` | can1 `0x0A2` B0:B1, B2:B3, B4:B5, B6:B7 | u16 LE ×0.03125 km/h, order FL FR RL RR; a frame with any slot ≥ 0x3FFF is skipped | ~10 Hz. Correlation with the display speed `0x1AB` 0.995–0.996 per wheel (slope about 0.93: the wheels read about 7 % below the cluster speed, as on the Inster). Pairing: front/rear ratio 1.063 at \|steer\| > 150° with the front = slots 0, 1 vs 1.008 for the other pairing; corr(steer, slot1 − slot0) = +0.86…+0.88, i.e. FR faster than FL in a left turn = the standard order |
+| `steer` | can1 `0x0EC` B4:B5 | s16 LE ×0.1 °, **+ = left**; `0x7FFF` / `0x8000` / \|a\| > 1000° mean invalid and set `sok` to 0 | −482.1…+480.7 ° on the drive; `7F FF` (3276.7 °) appears in 10 frames at 543.4–544.3 s (shutdown); the 0x04C yaw follows it (corr 0.72, speed-dependent) |
+| `yaw` | can1 `0x04C` B0:B1 | (u16 LE − 32768) ×0.005 °/s, + = left; raw < 16 or > 0xFFEF rejected | ±39 °/s; corr with lateral 0.77 |
+| `lat` | can1 `0x04C` B2:B3 | (u16 LE − 32768) ×0.00125 m/s², + = left | −3.4…+3.9 m/s²; corr(lat, v × yaw) 0.896, slope 0.946 (yaw in rad/s, v from the wheel speeds) |
+| `lon` | can1 **`0x176`** B4:B5 | (u16 LE − 1024) ×0.01 m/s², + = accelerating; raw < 16 or > 0xFFEF rejected | 9.3 Hz. Correlation 0.948 with dv/dt of the wheel speed (0.963 at 200–300 ms lag); zero at raw 1024 (stand medians 1022–1023); slope 0.0092 per raw count, so the scale 0.01 is good to about ±8 %. Braking peaks at raw ~805 (−1.7 m/s² smoothed) |
+
+**Not confirmed:**
+- `0x04C` B4:B5 as longitudinal acceleration ("(u16 LE − 32768) ×0.00125", other developer): correlation with dv/dt only about 0.3, the stand
+  median is a constant −0.5 m/s² in all three parked logs and the peaks have the wrong sign. `0x176` B4:B5 (above) is the working source.
+- Electric parking brake `can0 0x1F1` B6: only 4 event frames in the whole drive (380.7 s `…10`, 381.7 s `…04`, 538.7 s `…0C`, 539.9 s
+  `…08`), none in the stand logs. Plausible (0x04 released, 0x08 applied) around the gear going to P, but it needs a recording with
+  several EPB pull/push cycles while parked in READY. Not decoded.
+
+The frames of the display speed (`0x1AB`), the gear (`0x036`) and the wheels (`0x0A2`) appear only from READY on (about 380 s into the drive log;
+none in the stand logs, which were recorded without READY), and the odometer `0x227` is sent only now and then (about every 10 s, absent in
+one of the three stand logs). The Speed page therefore reads `--` for these while the car is parked and not READY.
+
+`DTEC` (cluster range, can0 `0x316`): the last frame at shutdown is all zeros; 0 is not taken as a range.
+
+### NE Gen5W Ioniq 5 — 2026-12-21: 62 min drive (0–135 km/h, up to 125 kW) paired with a Car Scanner log (360 PIDs)
+
+Time offset CS ↔ CAN fitted on the wheel speeds (`0x0A2`, corr 0.99997). The whole new decoder replayed against the Car Scanner values:
+`AMB` 100 % within 0.5 °C (n = 3706), `BT_INLET` within 1 °C (the OBD value is the floor), `BT_MAX` / `BMSSOC` / `SOC` / `BMS_DIS_KW` / `BMS_CHG_KW` /
+`BT_HEATER_TEMP` / `BT_WCS_INLET` / `CV_MIN` mean error 0.
+
+| Key | Source (can1) | Decode | Evidence |
+|---|---|---|---|
+| `AMB` (**replaces 0x364 B7**) | `0x31C` B0 (every ~7.5 s, in every recording from t = 0) | raw × 0.5 − 41 °C | Car Scanner "Outdoor Temperature" (4.0 … 6.5 °C in 0.5 steps): all 2974 samples within 0.5, 81 % exact (the rest is the 0.8 Hz polling lag); the owner's cluster values of 20 Dec (5 / 4 / 3 °C) match raw 91–92 / 90–91 / 88 rounded half up. The −41 (not −40) is measured. **`0x364` B7 is not the outside temperature**: 12 frames in an hour, 6 … 9 °C while the car showed 4.5 … 6.5 |
+| `BT_INLET` | `0x148` B5 | raw × 0.5 − 40 °C | OBD "Battery Inlet Temperature" 4 … 9 °C (89 → 4, 90 → 5, 92 → 6, 94 → 7, 97 → 8, 98 → 9; the OBD value is the floor, the raw has 0.5 °C). The stand logs of 20 Dec read raw 90 = 5 °C, the "stayed 5 °C" noted earlier |
+| `AC_RPM` | `0x147` B5:B6 | u16 LE rpm | OBD "A/C compressor operation RPM": corr 0.998, slope 1.007. 768 … 1939 rpm, never 0 in the six recordings (the heat pump ran in all of them): "0 = off" is unconfirmed. The power field B3:B4 of the same frame (used on other 3D-High cars as `ACW`) is 0 in all 75 000 NE frames, so `ACW` stays empty on the NE; `DATCW` (0x092, 0.4 … 1.4 kW) is the climate total |
+| `MOTOR_NM` | `0x481` B2:B3 | s16 LE × 0.01 N·m | Medium: no OBD torque PID. Against torque = decoded motor kW / ω (rpm from `0x482`, OBD "Drive Motor Speed 1"): slope 1.02, offset −0.3, corr 0.92, residual 16 N·m (about 1 s apart sampling). −165 … +214 N·m on the drive. The frame comes at about 0.8 Hz |
+| `SPD` (all 3D-High cars) | `0x1AB` B6 + (B7 & 3) << 8 | × 0.5 km/h | The old `<< 2` made the display speed wrap at 128 km/h (110–140 km/h read 77 instead of 121). Now corr 0.9997 with the OBD speed over the whole drive (display is 2–3 km/h above the real speed) |
+
+**NE consumption (heating / A/C), same drive and the 2026-12-20 recordings.** There is no separate PTC or compressor-power field on the NE: `0x147` B3:B4 is 0 in every frame and `0x1B2` B0/B1 is the constant `23 00`. The total is the DATC field of `0x092`:
+
+| Key | Source | Decode / evidence |
+|---|---|---|
+| `DATCW`, `ACW` | `0x092` B4 high nibble + (B5 & 0x3f) × 16, × 20 W | Whole climate consumption (compressor, blower, PTC). `ACW` = `DATCW` − `PTCW` (PTC is 0) on the NE. Closure at standstill (964 s): pack power = 0.73 × LDC + 1.02 × climate + 0.16 kW, residual of pack − (LDC + climate) mean 0.09 kW, sd 0.12. 0.42 … 1.4 kW while driving, up to 4.1 kW in the warm-up recordings. Per-component split (PTC vs compressor) is not on the bus. |
+| `LDCW` | `0x257` B3 × 10 W | 0 … 930 W (already decoded). |
+| `OTHER_KW` | pack − (motor + climate + LDC + heater) | Now also computed on the NE (at every `0x2FC` pack-current frame). Stand: mean 0.09 … 0.17 kW (sd 0.11 … 0.23). Driving: mean 1.4 … 1.5 kW. |
+| `DLOSS_KW` | linear NE fit, `0.11 + 0.0086·kW⁺ + 0.0138·kW⁻ + 0.0149·km/h` | Drivetrain-loss estimate fitted on three drives (5600 s). Leave-one-drive-out rms 0.47 … 0.73 kW against a spread of 0.40 … 1.0 kW: a rough estimate, not a measurement. The Inster model (sqrt term) was too high on the NE (2.2 against 1.4 kW). |
+| `BT_HEATER` = 0 | `0x364` B0 bit 4 clear | Bit 4 is set in 52 of 75 frames of the heater recording (4.6 kW) and clear in all frames of the four recordings without heater; `0x25D` (the power, 4.7 kW) is only sent while the heater is on, so the flag supplies the "off" (0 W). The power still comes from `0x25D`. |
+
+Longitudinal acceleration `0x176` B4:B5 (decoded earlier as (raw − 1024) × 0.01 m/s²) is confirmed: against d(wheel speed)/dt over the 62 min drive corr 0.983, slope 0.0097, residual sd 0.10 m/s². `0x04C` B4:B5 is **not** longitudinal acceleration (corr 0.89, it follows motor torque, corr 0.94 with `0x481`). `0x036` B5 (0 … 203, corr 0.76 with positive motor torque, 0 … 7 at standstill) is probably the accelerator pedal, but no OBD value exists to confirm the scaling, so it is not wired.
+
+ADAS values (cruise set speed, lane assist, object distance) stay empty on the NE: that decode is for the 2D / 3D-Low frames only, and the NE recordings carry no note of when cruise control or lane assist was active.
+
+Found, not wired into the hub (no key or page yet): `0x1B3` B5 = indoor temperature (raw × 0.5 − 40, OBD 21.5 … 27 °C), B6 / B7 = driver
+vent / legs vent temperature (raw × 0.5 − 40, 38 … 54.5 °C, sd 0.25); `0x31C` B1 = indoor temperature too (fit 0.484 × raw − 38.7, sd 0.24), B5 = evaporator temperature
+(≈ raw × 0.47 − 37, 1 … 7 °C, to be refined), B6 = humidity (raw × 0.5 %, corr 0.998); `0x1B3` B1 = coolant / inverter temperature
+(non-linear, corr 0.97 / 0.98, unresolved); `0x482` B6:B7 s16 = motor rpm (exact; × 0.0126 = km/h); `0x25C` B5 = OBD "Minimum Deterioration" in % (exact, 43 … 65).
+**Not on the broadcast bus** (searched all 226 IDs for the constant and its scalings): state of health 94.5 %, isolation resistance 3000 kΩ,
+the cumulative energy / Ah counters, 12 V battery voltage (best 0.6 corr), battery cell voltages 2 … n. They need diagnostic requests.
+
 **EV6 (`CV` / `CV1`) uses the same frames** for `BMSSOC` / `BATT_V` (0x237), `CV_MIN` / `CV_MAX` (0x2FB) and `BMS_REM_WH` (0x25C). Evidence: values supplied from an EV6 capture (66 % BMS SoC, 739.9 V, cells 3.84 V, 46.37 kWh remaining); 739.9 V / 192 cells = 3.85 V agrees with the cell voltage. Not yet replayed against an EV6 recording here. `BMS_CHG_KW` / `BMS_DIS_KW` (0x236) stay NE-only until an EV6 capture shows the frame.
 
 Byte indices are zero-based. Paired sample timestamps use an empirically fitted 101.8 s offset from first OBD sample to CAN time. Existing SOC/minimum temperature also match. 0x2FC B0 (×0.1 A) matches discharge current (MAE 0.025 A), but B1 was 0 throughout, so signedness/full-width and negative charging current are not established. Do not populate `BATT_A`/`BATT_KW` from this until verified in a driving/charging capture. Existing 0x25D B2×100 W matches 4.6–4.7 kW heater power; B3 increments by 100 Wh approximately each 77 s. The recording ends before the observed OBD shutdown; it cannot confirm the heater-off transition. Unconfirmed: actual DC limit, remaining energy, capacity, cell voltage mapping, negative current, signed temperatures below zero. No charging-curve change.

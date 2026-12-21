@@ -189,7 +189,7 @@ Item {
         Column { x: 0; y: 0; width: bc.cw2; spacing: 0
             NdgRow { label: "Battery state"; vsize: 22; value: pg.carState; valueColor: pg.carColor }
             NdgRow { label: "Battery temp min / max"; vsize: 20; value: pg.f0(pg.cv("BT_MIN"), "") + " / " + pg.f0(pg.cv("BT_MAX"), " °C") }
-            NdgRow { label: "Coolant in / out"; vsize: 20; value: pg.f0(pg.cv("COOL_T1"), "") + " / " + pg.f0(pg.cv("COOL_T2"), " °C") }
+            NdgRow { label: "Coolant in / out"; vsize: 20; value: pg.f0(isNaN(pg.cv("COOL_T1")) ? pg.cv("BT_INLET") : pg.cv("COOL_T1"), "") + " / " + pg.f0(isNaN(pg.cv("COOL_T2")) ? pg.cv("BT_OUTLET") : pg.cv("COOL_T2"), " °C") }
             NdgRow { label: "Charge"; vsize: 20; value: isNaN(pg.cv("SOC")) ? "--" : pg.cv("SOC").toFixed(0) + " %" } }
         Column { x: bc.cw2 + 24; y: 0; width: bc.cw2; spacing: 0
             NdgRow { label: "Battery heater"; vsize: 22; value: isNaN(pg.cv("BT_HEATER")) ? "--" : (pg.cv("BT_HEATER") > 0 ? (pg.cv("BT_HEATER") / 1000).toFixed(1) + " kW" : "off")

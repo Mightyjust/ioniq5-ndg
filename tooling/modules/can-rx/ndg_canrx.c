@@ -262,7 +262,7 @@ static adas_t A, A0; static int A0set;
 /* FAST feed: chassis + ADAS numbers for the Speed/ADAS pages, written every 100 ms to a ~300-byte file so the
    QML (interpreter-only JS on the car) needs no big-JSON parse or row search. Decodes: drive-checked. */
 static const char *p_fast = "/tmp/.ndg_fast.json";
-static struct { double steer, w[4], lat, lon, yaw, spd; int ok_s, ok_w, ok_e, ok_v; int ap, brk, ok_ap, ok_brk, prnd, ok_prnd; } F;
+static struct { double steer, w[4], lat, lon, yaw, spd; int ok_s, ok_w, ok_e, ok_l, ok_v; int ap, brk, ok_ap, ok_brk, prnd, ok_prnd; } F;
 static void fast_power(FILE *o);
 static void other_sample(void); static void th_sample(void); static void th_json(FILE *o);
 /* "fs" / FAST_SRC: "fast" while a 10 Hz can1 value is fresh (speed 0x4F1, pack 0x595 or motor 0x524, < 3 s old), "slow"
@@ -272,15 +272,23 @@ static void other_sample(void); static void th_sample(void); static void th_json
 static int fast_seen;
 static int batt_fast = 1;   /* BATT_KW comes from a 10 Hz frame (0x595); 0 = from the ~2 Hz NE 0x2FC, then it is not a "fast feed" */
 static const char *fast_src(void);
+/* NE chassis values (0x0A2 / 0x0EC / 0x04C / 0x176) go stale after 2 s without a frame (ms of the last good frame + 1, 0 = never;
+   only the NE cases set them, so the 2D / other cars keep their behaviour): the page then shows -- instead of a frozen number. */
+static long ft_w, ft_s, ft_e, ft_l;
 static void write_fast(void){
   char tmp[300]; snprintf(tmp,sizeof tmp,"%s.tmp",p_fast); FILE *o=fopen(tmp,"w"); if (!o) return;
   const char *fs = fast_src(); double spd = F.spd, w[4] = {F.w[0],F.w[1],F.w[2],F.w[3]}; int wok = F.ok_w;
+  long nw = now_ms(); int sok = F.ok_s, eok = F.ok_e, lok = F.ok_l;
+  if (ft_w && nw - ft_w > 2000) wok = 0;
+  if (ft_s && nw - ft_s > 2000) sok = 0;
+  if (ft_e && nw - ft_e > 2000) eok = 0;
+  if (ft_l && nw - ft_l > 2000) lok = 0;
   if (strcmp(fs,"fast")){
     if (fset[SPD]){ spd = fv[SPD]; if (fset[SPDU] && fv[SPDU] == 1.0) spd *= 1.609344; }    /* SPDU 1 = mph */
     if (!wok && fset[WFL] && fset[WFR] && fset[WRL] && fset[WRR]){ w[0]=fv[WFL]; w[1]=fv[WFR]; w[2]=fv[WRL]; w[3]=fv[WRR]; wok=1; } }
-  fprintf(o,"{\"T\":%ld,\"fs\":\"%s\",\"steer\":%.1f,\"sok\":%d,\"w\":[%.2f,%.2f,%.2f,%.2f],\"wok\":%d,\"lat\":%.2f,\"lon\":%.2f,\"yaw\":%.2f,\"eok\":%d,\"spd\":%.1f,"
+  fprintf(o,"{\"T\":%ld,\"fs\":\"%s\",\"steer\":%.1f,\"sok\":%d,\"w\":[%.2f,%.2f,%.2f,%.2f],\"wok\":%d,\"lat\":%.2f,\"lon\":%.2f,\"yaw\":%.2f,\"eok\":%d,\"lok\":%d,\"spd\":%.1f,"
             "\"acc\":%d,\"acc_main\":%d,\"vset\":%d,\"gap\":%d,\"obj\":%d,\"dist\":%.1f,\"rel\":%.1f,\"olat\":%.1f,\"lfa\":%d,\"lkastq\":%.2f,\"drvtq\":%.2f,\"ldwl\":%d,\"ldwr\":%d,\"phase\":%d,\"p\":",
-          now_ms(), fs, F.steer, F.ok_s, w[0],w[1],w[2],w[3],wok,F.lat,F.lon,F.yaw,F.ok_e,spd,
+          now_ms(), fs, F.steer, sok, w[0],w[1],w[2],w[3],wok,F.lat,F.lon,F.yaw,eok,lok,spd,
           A.acc_mode,A.acc_main,A.vset,A.gap,A.obj,A.obj?A.objdist:0.0,A.obj?A.objrel*3.6:0.0,A.obj?A.objlat:0.0,A.act,A.lkastq,A.drvtq,A.ldwl,A.ldwr,A.vsmw);
   fast_power(o); fputs("}\n",o);
   fclose(o); rename(tmp,p_fast); }
@@ -400,7 +408,7 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
   case 0x251: NEED(fam < 2); A.drvtq=(u&0x7ff)*0.0078125-8.0; A.mdpstoi=(u>>13)&1; return;                                 /* MDPS12 */
   case 0x2B0: NEED(fam < 2); F.steer=(int16_t)(u&0xffff)*0.1; F.ok_s=1; return;                                           /* SAS11 angle, +left */
   case 0x386: NEED(fam < 2); for (int k=0;k<4;k++) F.w[k]=((u>>(16*k))&0x3fff)*0.03125; F.ok_w=1; return;                 /* WHL_SPD11 FL FR RL RR */
-  case 0x220: NEED(fam < 2); F.lat=(u&0x7ff)*0.01-10.23; F.lon=((u>>13)&0x7ff)*0.01-10.23; F.yaw=((u>>40)&0x1fff)*0.01-40.95; F.ok_e=1; return;  /* ESP12 */
+  case 0x220: NEED(fam < 2); F.lat=(u&0x7ff)*0.01-10.23; F.lon=((u>>13)&0x7ff)*0.01-10.23; F.yaw=((u>>40)&0x1fff)*0.01-40.95; F.ok_e=1; F.ok_l=1; return;  /* ESP12 */
   case 0x38D: NEED(fam < 2); for (int k=0;k<8;k++) A.fca[k]=d[k]; A.fca_ok=1; adas_diff(); return;                         /* FCA11 raw */
   case 0x4F1: NEED(fam < 2); A.crsw=u&7; A.crmain=(u>>3)&1;
               F.spd=((unsigned)(u>>8)&0x1ff)*0.5; F.ok_v=1; fast_seen=1;
@@ -563,11 +571,22 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
     return; }
   case 0x257: case 0x9425502: NEED(fam == 2); put(LDCW, B(3)*10, "3DH:257"); return;        /* LDC_PwrMonVal */
   case 0x147: case 0x5014502: NEED(fam == 2); v = (B(4)&3)*256 + B(3);                       /* DATC_AcnECompCnsmptPwrVal */
+    if (car_ioniq5() && ifi == 1 && !eff && len == 8){                                       /* NE: B5:B6 u16 LE = compressor rpm (== Car Scanner "A/C compressor
+                                                                                                operation RPM", 760..1940, never 0 in 6 recordings); the power field B3:B4
+                                                                                                is 0 in all 75000 frames, so there is no power value (DATCW has the total) */
+      unsigned r = B(5) | (B(6) << 8); if (r <= 9000) put(AC_RPM, r, "can1:147");
+      if (v == 0) return; }
     { if (v <= 800) put(ACW, v*20, "3DH:147"); } return;
   case 0x1B2: case 0x6C1B002: NEED(fam == 2); v = (B(0)>>6) + B(1)*4;                         /* DATC_PtcPwrCnsmptnVal */
     { if (v <= 1000) put(PTCW, v*10, "3DH:1B2"); } return;
   case 0x92: case 0x2409002: NEED(fam == 2);                                                  /* DATC_ClmtPwrCnsmptn_W */
-    put(DATCW, ((B(5)&0x3f)*16 + (B(4)>>4))*20, "3DH:092"); return;
+    put(DATCW, ((B(5)&0x3f)*16 + (B(4)>>4))*20, "3DH:092");
+    if (car_ioniq5() && ifi == 1 && !eff && len == 8){                                       /* NE: this is the whole climate consumption (heat pump compressor, blower,
+                                                                                                PTC): at stand pack power = LDC + DATCW within 0.09 kW (sd 0.12, 964 s).
+                                                                                                The compressor power field of 0x147 is 0 there, so ACW = DATCW - PTC */
+      double c = ((B(5)&0x3f)*16 + (B(4)>>4))*20, pt = ok(PTCW) && now_ms() - ft[PTCW] <= 10000 ? fv[PTCW] : 0.0;
+      put(ACW, c > pt ? c - pt : 0.0, "can1:092"); }
+    return;
   case 0x382: case 0xE038201: NEED(fam == 2); put(BATW, B(7)*40, "3DH:382");                 /* DATC_BattCompPwrCnsmptn_W */
     if (B(7) <= 200){ put(BT_CHILLW, B(7)*40, "3DH:382"); put(BT_CHILLER, B(7) > 0, "3DH:382"); } return;  /* battery chiller share */
   case 0x25D: case 0x9425A03: NEED(fam == 2);                                                 /* xEV_BatHeatPwrMonCon_W */
@@ -604,6 +623,7 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
         if (ok(BATT_V) && now_ms() - ft[BATT_V] <= 10000){
           double V = fv[BATT_V];
           put(BATT_KW, ((long)(V*I*0.1 + (V*I >= 0 ? 0.5 : -0.5)))/100.0, "can1:2FC");    /* V x A, 0.01 kW */
+          other_sample();                                                       /* pack - (motor + climate + LDC + heater), as on the Inster at 0x595 */
         }
       }
     }
@@ -647,13 +667,48 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
       put(COOL_ACT, B(3), "can1:364");
       put(BT_HEATER_TEMP, (int8_t)B(4), "can1:364");
       put(BT_WCS_INLET, (int8_t)B(5), "can1:364");
-      /* B7 = outside temperature, signed degC, 1 degC steps (reported by the owner; consistent with the stand logs: 5, 5 and
-         4 degC on a December day, constant while the battery heater ran). Not the 2D-family raw-40 form. NE only. */
-      { int a = (int8_t)B(7); if (a >= -40 && a <= 60) put(AMB, a, "can1:364"); }
+      /* B0 bit 4 = battery heater on (0 / 16): 16 in 52 of 75 frames of the heating recording (4.6 kW), 0 in all frames of the 4 recordings without heater.
+         0x25D (the heater power, event frames) is not sent while it is off, so the flag gives the 0 W; the power itself stays from 0x25D. */
+      if (!(B(0) & 0x10)) put(BT_HEATER, 0, "can1:364");
+      /* B7 is NOT the outside temperature (the Car Scanner outdoor temperature on the 2026-12-21 drive: 0x364 had 12 frames in an
+         hour and read 6..9 degC while the car showed 4.5..6.5); it is not decoded. The outside temperature is 0x31C B0 (below). */
     }
     return;
+  /* ---- NE (can1 only), fitted on the 2026-12-21 drive of 62 min against the paired Car Scanner log; FIELDS.md "NE 2026-12-21" ---- */
+  case 0x31C: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;     /* every ~7.5 s, also at stand */
+    if (B(0) >= 2 && B(0) <= 200) put(AMB, B(0)*0.5 - 41.0, "can1:31C"); return;            /* outside temperature degC, 0.5 steps; 5 / 4.5 / 4 / 3 at the owner's
+                                                                                                cluster readings (the -41, not -40, is measured: all 2974 samples within 0.5) */
+  case 0x148: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;
+    if (B(5) >= 40 && B(5) <= 200) put(BT_INLET, B(5)*0.5 - 40.0, "can1:148"); return;       /* OBD Battery Inlet Temperature (4..9 degC; the OBD value is the floor) */
+  case 0x481: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;
+    put(MOTOR_NM, (int16_t)(B(2) | (B(3) << 8))*0.01, "can1:481"); return;                  /* motor torque N.m: matches P/omega of the drive (slope 1.02, +-16 N.m) */
+  /* ---- NE chassis (I-CAN, can1 only; the can0 mirror of 0x0A2 is ignored). Fitted on the 2026-12-20 drive (0-43 km/h, turns)
+     and checked against the stand logs; FIELDS.md "Chassis". Fast feed only (hub.f: w / steer / yaw / lat / lon). ---- */
+  case 0xA2: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;           /* 4 x u16 LE x0.03125 km/h: FL FR RL RR */
+    { unsigned r[4]; for (int k = 0; k < 4; k++){ r[k] = B(2*k) | (B(2*k+1) << 8); if (r[k] >= 0x3fff) return; }   /* filler -> skip frame */
+      for (int k = 0; k < 4; k++) F.w[k] = r[k]*0.03125;
+      F.ok_w = 1; ft_w = now_ms() + 1; }
+    return;
+  case 0xEC: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;           /* steering wheel angle, B4:B5 s16 LE x0.1 deg, + = left */
+    { int a = (int16_t)(B(4) | (B(5) << 8));
+      if (a == 0x7fff || a == -32768 || a > 10000 || a < -10000){ F.ok_s = 0; return; }           /* 0x7FFF: not valid (car going down) */
+      F.steer = a*0.1; F.ok_s = 1; ft_s = now_ms() + 1; }
+    return;
+  case 0x4C: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;           /* B0:B1 yaw, B2:B3 lateral: u16 LE, offset 32768 */
+    { unsigned y = B(0) | (B(1) << 8), l = B(2) | (B(3) << 8);
+      if (y < 16 || y > 0xFFEF || l < 16 || l > 0xFFEF) return;
+      F.yaw = ((int)y - 32768)*0.005;                                                             /* deg/s, + = left (follows steering) */
+      F.lat = ((int)l - 32768)*0.00125;                                                           /* m/s2, + = left; lat = v x yaw (slope 0.95) */
+      F.ok_e = 1; ft_e = now_ms() + 1; }
+    return;
+  case 0x176: NEED(fam == 2); if (!car_ioniq5() || ifi != 1 || eff || len != 8) return;          /* longitudinal acceleration, B4:B5 u16 LE, 1024 = 0 */
+    { unsigned r = B(4) | (B(5) << 8);
+      if (r < 16 || r > 0xFFEF) return;
+      F.lon = ((int)r - 1024)*0.01; F.ok_l = 1; ft_l = now_ms() + 1; }                                                 /* m/s2, + = accelerating; scale +-8 % (fit 0.0092) */
+    return;
   case 0x2B7: case 0xAC2B502: NEED(fam == 2); put(DTE, (B(1)&7)*256 + B(0), "3DH:2B7"); return;      /* VCU_DteBaseVal */
-  case 0x316: case 0xC431501: NEED(fam == 2); put(DTEC, (B(4)&0x3f)*16 + (B(3)>>4), "3DH:316"); return; /* CLU_EVDTEDisp */
+  case 0x316: case 0xC431501: NEED(fam == 2);                                                  /* CLU_EVDTEDisp; the last frame at shutdown reads 0 (NE drive): not a range */
+    v = (B(4)&0x3f)*16 + (B(3)>>4); if (v > 0) put(DTEC, v, "3DH:316"); return;
   case 0x227: case 0x8822502: NEED(fam == 2);                                 /* 2D: 0x227 = HU precond TX */
     v = (B(3)<<16) | (B(2)<<8) | B(1);                                          /* CLU_OdoVal, 0.1 */
     if (v != 0xffffff) put(ODO, v*0.1, "3DH:227"); return;
@@ -670,7 +725,8 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
     if (v == 0 || (v >= 5 && v <= 7)){ put(GEAR, v, "3DH:036"); F.prnd = v == 0 ? 1 : v == 5 ? 0 : v == 6 ? 3 : 2; F.ok_prnd = 1; }
     return;
   case 0x1AB: NEED(fam == 2);                                /* CLU_DisSpdVal - ONLY in 3DHigh (2D 0x1AB = VCU flags) */
-    put(SPD, (B(6) + (unsigned)((u>>54)&0xc))*0.5, "3DH:1AB"); /* vendor-exact: byte6 + ((byte7&3)<<2), x0.5 */
+    put(SPD, (B(6) + ((unsigned)(B(7)&3) << 8))*0.5, "3DH:1AB"); /* 10 bit: byte6 + ((byte7&3)<<8), x0.5 = display km/h; checked against the
+                                  Car Scanner speed on the 2026-12-21 NE drive up to 135 km/h (corr 0.9997); the old <<2 wrapped at 128 km/h */
     put(SPDU, (u>>30)&3, "3DH:1AB");                         /* CF_Clu_SPEED_UNIT = table entry 1 (byte3 bit6 len2) */
     return;
   }
@@ -1229,7 +1285,9 @@ static void other_sample(void){
   double r = fv[BATT_KW] - known;
   int sg = out_map(SPD); double spd = sg >= 0 ? fv[sg] : 0.0;
   double dl = 0.0;
-  if (spd > 0.5) { double mp = m > 0 ? m : 0.0, q = mp;               /* q = sqrt(mp), Newton (no libm) */
+  if (spd > 0.5 && car_ioniq5()){                                      /* NE: linear fit over 3 drives (5600 s), leave-one-drive-out rms 0.47 .. 0.73 kW */
+    dl = 0.11 + 0.0086*(m > 0 ? m : 0.0) + 0.0138*(m < 0 ? -m : 0.0) + 0.0149*spd; }
+  else if (spd > 0.5) { double mp = m > 0 ? m : 0.0, q = mp;           /* q = sqrt(mp), Newton (no libm) */
     if (mp > 0){ q = mp > 1 ? mp : 1; for (int k = 0; k < 20; k++) q = 0.5*(q + mp/q); }
     dl = 0.20 + 0.293*q + 0.0076*mp - 0.032*(m < 0 ? -m : 0.0) + 0.0148*spd; if (dl < 0) dl = 0; }
   long dt = t - oth_t;

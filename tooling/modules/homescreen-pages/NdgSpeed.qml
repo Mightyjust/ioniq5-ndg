@@ -14,6 +14,17 @@ Item {
     property string src: ""
 
     function cs(k, n) { return cdf.sig(k, n) }
+    // 3D-High (IONIQ 5 NE): the Inster's can1 mirror frames (0x386 / 0x2B0 / 0x220 / CLU13 / 0x200) do not exist there. The decoder puts
+    // wheels, steering, yaw, lateral and longitudinal acceleration of the NE's own frames into the fast feed (hub.f); range and
+    // gear come from decoder keys. Rows keep their Inster source otherwise.
+    property bool h3: !!(hub && hub.c && hub.c.FAM === "3DH")
+    function yawV() { return h3 ? ((ff && ff.eok) ? ff.yaw : NaN) : cs("1:220", "YAW_RATE") }
+    function latV() { return h3 ? ((ff && ff.eok) ? ff.lat : NaN) : cs("1:220", "LAT_ACCEL") }
+    function lonV() { return h3 ? ((ff && ff.lok) ? ff.lon : NaN) : cs("1:220", "LONG_ACCEL") }
+    function rangeV() { var r = cs("1:50C", "CF_Clu_DTE"); if (!isNaN(r)) return r
+                        r = hub ? hub.num("DTEC") : NaN; return isNaN(r) ? (hub ? hub.num("DTE") : NaN) : r }
+    function gearTxt() { var g = hub ? hub.num("GEAR") : NaN; return isNaN(g) ? "--" : ({ 0: "P", 5: "D", 6: "N", 7: "R" }[g] || ("code " + g)) }
+    property bool chassisLive: !!(ff && (ff.wok || ff.sok || ff.eok))
     function f1(v, d) { return isNaN(v) ? "--" : v.toFixed(d === undefined ? 1 : d) }
 
     function sample() {
@@ -27,8 +38,8 @@ Item {
 
     Text { x: 0; y: 0; text: "Speed"; color: "#F4F5F6"; font.family: "HKMC_FONT_B"; font.pixelSize: 34 }
     // fast CAN data never seen on this car (hub.fastNote(), ndg_canrx FAST_SEEN 0): the subtitle becomes a short amber note
-    Text { x: 116; y: 12; width: pg.width - 116; elide: Text.ElideRight; property string fn: pg.hub ? pg.hub.fastNote() : ""
-           text: fn !== "" ? fn : pg.lbl("vehicle · chassis (can1 I-CAN mirror, 10 Hz)"); color: fn !== "" ? "#D9A441" : "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: fn !== "" ? 18 : 20 }
+    Text { x: 116; y: 12; width: pg.width - 116; elide: Text.ElideRight; property string fn: (pg.hub && !pg.chassisLive) ? pg.hub.fastNote() : ""
+           text: fn !== "" ? fn : (pg.h3 ? "vehicle · chassis" : pg.lbl("vehicle · chassis (can1 I-CAN mirror, 10 Hz)")); color: fn !== "" ? "#D9A441" : "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: fn !== "" ? 18 : 20 }
 
     NdgCard {
         x: 0; y: 52; width: 520; height: 262; title: "Displayed speed"
@@ -64,7 +75,7 @@ Item {
         if (ff.sok) pg.steer = ff.steer
         if (ff.wok) pg.whl = ff.w }
     NdgCard {
-        id: carCard; x: 532; y: 52; width: 500; height: 262; title: "Wheels · steering"; note: "CAN1 0x386 · 0x2B0 · 10 Hz"
+        id: carCard; x: 532; y: 52; width: 500; height: 262; title: "Wheels · steering"; note: pg.h3 ? "CAN1 0x0A2 · 0x0EC · 10 Hz" : "CAN1 0x386 · 0x2B0 · 10 Hz"
         Item {
             id: car; x: 0; y: 0; width: 300; height: 200
             property real rw: isNaN(pg.steer) ? 0 : Math.max(-35, Math.min(35, pg.steer / pg.ratio))
@@ -113,7 +124,7 @@ Item {
             NdgRow { label: "Odometer"; value: pg.f1(pg.hub ? pg.hub.num("ODO") : NaN) + " km"; src: pg.hub ? pg.hub.srcTag(pg.hub.srca("odo")) + pg.hub.ago("odo") : "" }
             // the raw cluster odometer is a cross-check of the row above: shown with technical labels only
             NdgRow { visible: !(pg.hub && pg.hub.debug === false); label: pg.lbl("Odometer (can1 CLU12)"); value: pg.f1(pg.cs("1:5B0", "CF_Clu_Odometer")) + " km"; src: "CAN1 0x5B0" }
-            NdgRow { label: pg.lbl("Range (cluster CLU13)"); value: pg.f1(pg.cs("1:50C", "CF_Clu_DTE"), 0) + " km"; src: "CAN1 0x50C" }
+            NdgRow { label: pg.h3 ? "Range (cluster)" : pg.lbl("Range (cluster CLU13)"); value: pg.f1(pg.rangeV(), 0) + " km"; src: pg.h3 ? "CAN0 0x316 · CAN1 0x2B7" : "CAN1 0x50C" }
             NdgRow { label: "Avg consumption"; value: pg.f1(pg.cs("1:50C", "CF_Clu_AvgFCI")) + " kWh/100"; src: "CAN1 0x50C · CAN0 0x1DA" }
         }
     }
@@ -121,24 +132,24 @@ Item {
         x: 0; y: 326; width: 1032; height: 256; title: "Chassis"; note: "can1 · opendbc layouts that fit the parked capture · unverified while parked"
         Grid {
             x: 0; y: 0; columns: 2; columnSpacing: 40; rowSpacing: 0; width: parent.width
-            NdgRow { width: 476; label: "Steering angle"; value: pg.f1(pg.steer) + " ° (+ = left)"; src: "CAN1 0x2B0 SAS11 (drive-confirmed)" }
-            NdgRow { width: 476; label: "Yaw rate"; value: pg.f1(pg.cs("1:220", "YAW_RATE"), 2) + " °/s"; src: "CAN1 0x220 ESP12 (corr 0.94 with steering)" }
-            NdgRow { width: 476; tip: "ESP12 (0x220) layout from opendbc. Yaw on the same frame is drive-confirmed; the acceleration scale/sign is inferred (+3.3 m/s² lateral in a left turn)."; label: "Lat · long accel"; value: pg.f1(pg.cs("1:220", "LAT_ACCEL"), 2) + " · " + pg.f1(pg.cs("1:220", "LONG_ACCEL"), 2) + " m/s²"; src: "CAN1 0x220 ESP12"; prov: true }
+            NdgRow { width: 476; label: "Steering angle"; value: pg.f1(pg.steer) + " ° (+ = left)"; src: pg.h3 ? "CAN1 0x0EC (drive-checked)" : "CAN1 0x2B0 SAS11 (drive-confirmed)" }
+            NdgRow { width: 476; label: "Yaw rate"; value: pg.f1(pg.yawV(), 2) + " °/s"; src: pg.h3 ? "CAN1 0x04C (drive-checked)" : "CAN1 0x220 ESP12 (corr 0.94 with steering)" }
+            NdgRow { width: 476; tip: "ESP12 (0x220) layout from opendbc. Yaw on the same frame is drive-confirmed; the acceleration scale/sign is inferred (+3.3 m/s² lateral in a left turn)."; label: "Lat · long accel"; value: pg.f1(pg.latV(), 2) + " · " + pg.f1(pg.lonV(), 2) + " m/s²"; src: pg.h3 ? "CAN1 0x04C · 0x176 (scale about +-8 %)" : "CAN1 0x220 ESP12"; prov: true }
             NdgRow { width: 476; tip: "EPB11 (0x490) layout from opendbc; on the car it reads 2 when the parking brake is on. Other values not mapped yet."; label: "Parking brake (EPB status)"; value: pg.f1(pg.cs("1:490", "EPB_STATUS"), 0); src: "CAN1 0x490 EPB11"; prov: true }
             NdgRow { width: 476; tip: "TCS13 (0x394) StandStill / PBRAKE_ACT, opendbc layout; consistent with parked/driving so far but not checked against every case."; label: "Standstill · P-brake"; value: pg.f1(pg.cs("1:394", "StandStill"), 0) + " · " + pg.f1(pg.cs("1:394", "PBRAKE_ACT"), 0); src: "CAN1 0x394 TCS13"; prov: true }
-            NdgRow { width: 476; tip: "Bit positions on 0x200 are guesses. The 2D gear frame (0x1AD) never appears on the Inster, so gear is still unknown - a recording with P/R/N/D changes will settle it."; label: "READY? · gear code?"; value: pg.f1(pg.cs("1:200", "READY flag? (B1 bit7)"), 0) + " · " + pg.f1(pg.cs("1:200", "Gear display? (B5 hi nibble)"), 0); src: "CAN1 0x200 VCU1 (bit positions guessed)"; prov: true }
-            NdgRow { width: 476; label: "Outside temp"; value: pg.f1(pg.hub ? pg.hub.num("AMB") : NaN, 0) + " °C"; src: "CAN0 0x1DF" }
+            NdgRow { width: 476; tip: "Bit positions on 0x200 are guesses. The 2D gear frame (0x1AD) never appears on the Inster, so gear is still unknown - a recording with P/R/N/D changes will settle it."; label: pg.h3 ? "Gear" : "READY? · gear code?"; value: pg.h3 ? pg.gearTxt() : (pg.f1(pg.cs("1:200", "READY flag? (B1 bit7)"), 0) + " · " + pg.f1(pg.cs("1:200", "Gear display? (B5 hi nibble)"), 0)); src: pg.h3 ? "CAN1 0x036" : "CAN1 0x200 VCU1 (bit positions guessed)"; prov: !pg.h3 }
+            NdgRow { width: 476; label: "Outside temp"; value: pg.f1(pg.hub ? pg.hub.num("AMB") : NaN, pg.h3 ? 1 : 0) + " °C"; src: pg.h3 ? "CAN1 0x31C (every 7 s)" : "CAN0 0x1DF" }
         }
     }
     // g-force meter (replaces the old MICOM NotifySpeedValueEvent card: raw bytes, never decoded, superseded by CAN speed)
     // can1 0x220 ESP12 LAT_ACCEL / LONG_ACCEL (m/s², 10 Hz). The dot shows the force you FEEL: left turn -> dot right (LAT_ACCEL is +left, so +la plots right on
     // screen), up = accelerating. Ring = 0.5 g. Trail of the last ~5 s.
     property var gtrail: []
-    function gSample() { var la = (ff && ff.eok) ? ff.lat : cs("1:220", "LAT_ACCEL"), lo = (ff && ff.eok) ? ff.lon : cs("1:220", "LONG_ACCEL"); if (isNaN(la) || isNaN(lo)) return
+    function gSample() { var la = (ff && ff.eok) ? ff.lat : cs("1:220", "LAT_ACCEL"), lo = (ff && ff.eok) ? ((ff.lok || !h3) ? ff.lon : 0) : cs("1:220", "LONG_ACCEL"); if (isNaN(la) || isNaN(lo)) return
         var t = gtrail.slice(); t.push([la / 9.81, lo / 9.81]); if (t.length > 30) t.shift(); gtrail = t; gcan.requestPaint() }
     Timer { interval: 100; running: true; repeat: true; onTriggered: pg.gSample() }
     NdgCard {
-        x: 1044; y: 326; width: pg.width - 1044; height: 256; title: "g-force"; note: "CAN1 0x220 · ring 0.5 g"
+        x: 1044; y: 326; width: pg.width - 1044; height: 256; title: "g-force"; note: pg.h3 ? "CAN1 0x04C · 0x176 · ring 0.5 g" : "CAN1 0x220 · ring 0.5 g"
         Canvas {
             id: gcan; x: 0; y: 0; width: 190; height: 190
             onPaint: { var c = getContext("2d"), R = 90, cx = 95, cy = 95; c.reset()
