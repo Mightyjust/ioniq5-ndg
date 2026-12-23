@@ -89,6 +89,26 @@ pulled.
 The Maps EV model sends the battery size read from the car's own battery-management message when it can. The Inster's
 **charging curve is sent only on an Inster**: on other cars Maps shows the charge time as unknown rather than wrong.
 
+### IONIQ 5 (NE, 72.6 kWh RWD, Gen5W fw 260128): what has been done on a real car
+
+Worked out on one car (an owner's NE, MY22) with CAN recordings and Car Scanner logs. Status is per item; "decoded" means checked
+against a second source, not that every value is verified in every situation.
+
+- **Live data (can-rx, receive only):** cell voltages, BMS charge/discharge limits, remaining energy, pack current and power,
+  outside temperature (checked against Car Scanner: 2974 samples within 0.5 °C), climate and 12 V consumption, battery heater,
+  compressor speed, wheel speeds, steering, yaw, lateral and longitudinal acceleration. Per signal and confidence:
+  [`FIELDS.md`](tooling/modules/can-rx/FIELDS.md). Still empty on the NE: ADAS, regen level, drive mode, charging values (no
+  charging recording yet), SoH, 12 V battery.
+- **Speed page** and **climate / battery pages** fill with these values.
+- **Star key on the steering wheel** toggles battery preconditioning (`SWRC_PRECOND`): ✅ tested on the car.
+- **Google Maps energy model** for the 72.6 kWh pack: profile, estimated DC curve, a thermal forecast and, optionally, extra
+  measured fields (outside and battery temperature, A/C, heat pump, auxiliary drain) plus experimental model-based ones. Only the
+  base model (charge, capacity) is confirmed to change Maps; **whether Maps uses the extra fields is not confirmed.** Other cars
+  send the same frame as before. Details, sources and open tests:
+  [`VEM_EXTENSION_IONIQ5.md`](tooling/modules/ev-model/VEM_EXTENSION_IONIQ5.md),
+  [`THERMAL_IONIQ5.md`](tooling/modules/ev-model/THERMAL_IONIQ5.md).
+- **Not changed:** CAN transmit on this car is still the 3D-High theory path described above; the NE additions only read the bus.
+
 <!-- SUPPORT_TABLE:BEGIN -->
 | Feature | What it does | Status on the Inster | Developer tool | Inster | Kona / Niro / Soul / Ioniq Electric (NEW GUI) | Ioniq 5 / Ioniq 6 / EV6 (ECO 3.0) | On an untested car |
 |---|---|---|:-:|:-:|:-:|:-:|---|
